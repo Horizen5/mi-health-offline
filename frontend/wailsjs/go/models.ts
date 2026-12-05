@@ -112,6 +112,30 @@ export namespace main {
 	        this.last_sync = source["last_sync"];
 	    }
 	}
+	export class UserProfile {
+	    logged_in: boolean;
+	    user_id: string;
+	    nickname: string;
+	    avatar: string;
+	    avatar_url: string;
+	    source: string;
+	    has_avatar: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new UserProfile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.logged_in = source["logged_in"];
+	        this.user_id = source["user_id"];
+	        this.nickname = source["nickname"];
+	        this.avatar = source["avatar"];
+	        this.avatar_url = source["avatar_url"];
+	        this.source = source["source"];
+	        this.has_avatar = source["has_avatar"];
+	    }
+	}
 
 }
 

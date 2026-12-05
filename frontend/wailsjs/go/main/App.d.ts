@@ -14,6 +14,8 @@ export function GetLoginQRCode():Promise<main.QRInfo>;
 
 export function GetLogs():Promise<Array<main.LogEntry>>;
 
+export function GetUserProfile():Promise<main.UserProfile>;
+
 export function Logout():Promise<void>;
 
 export function Middleware(arg1:http.Handler):Promise<http.Handler>;

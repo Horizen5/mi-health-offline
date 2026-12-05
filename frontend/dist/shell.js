@@ -14,6 +14,7 @@
   const QR_TTL = 4.5 * 60 * 1000;   // 二维码有效期（服务端约 5 分钟），期内不重复申请
 
   let st = null;        // 最近一次 AppStatus
+  let me = null;        // 最近一次 GetUserProfile（昵称 + 头像 data URI）
   let pollTimer = 0;    // 扫码状态轮询
   let syncPoll = 0;     // 后台同步进度轮询
   let cdTimer = 0;      // 3-2-1 自动关闭倒计时
@@ -70,6 +71,44 @@
 
   const isLoggedIn = () => !!(st && st.logged_in);
 
+  const DEFAULT_AVATAR = './assets/icons/avatar_default.png';
+
+  /* 头像优先用后端读本地 user_avatar.jpg 转出的 data URI；
+     没取到就退回灰色人形轮廓，绝不用本地文件路径（WebView2 会拦）。 */
+  function avatarSrc() {
+    if (isLoggedIn() && me && me.has_avatar && me.avatar) return me.avatar;
+    return DEFAULT_AVATAR;
+  }
+
+  function nickName() {
+    if (!isLoggedIn()) return '未登录';
+    if (me && me.nickname) return me.nickname;
+    return st.user_id ? `小米账号 ${st.user_id}` : '已登录';
+  }
+
+  async function refreshProfile() {
+    const app = G();
+    if (!app || !app.GetUserProfile) return;
+    try {
+      const p = await app.GetUserProfile();
+      if (p && p.logged_in) me = p;
+      else if (!p || !p.logged_in) me = null;
+      paintAvatar();
+      renderBar();
+      renderPanes();
+    } catch (e) {
+      console.warn('GetUserProfile 失败', e);
+    }
+  }
+
+  function paintAvatar() {
+    const src = avatarSrc();
+    ['acctAv', 'lgAv'].forEach((id) => {
+      const img = $(id);
+      if (img && img.getAttribute('src') !== src) img.setAttribute('src', src);
+    });
+  }
+
   /* ------------------------------------------------------------ 账号栏 */
 
   function renderBar() {
@@ -86,18 +125,18 @@
       if (fill) fill.style.width = Math.max(2, syncPct) + '%';
     }
 
-    $('acctTitle').textContent = logged ? `小米账号 ${st.user_id}` : '未登录';
+    $('acctTitle').textContent = nickName();
+    paintAvatar();
     if (syncing) {
       $('acctSub').textContent = `正在后台同步 (${syncPct}%)…`;
     } else if (logged) {
-      $('acctSub').textContent = justSynced
-        ? '已登录 · 刚刚同步'
-        : (st.last_sync ? `已登录 · 已同步 ${fmtTime(st.last_sync)}` : '已登录 · 点击同步数据');
+      const id = `ID: ${st.user_id}`;
+      $('acctSub').textContent = justSynced ? `${id} · 刚刚同步` : id;
     } else {
       $('acctSub').textContent = '点击登录并同步数据';
     }
     bar.title = logged
-      ? `账号 ${st.user_id} · 版本 v${st.version}`
+      ? `${nickName()} · ID: ${st.user_id} · 版本 v${st.version}`
       : '点击扫码登录小米运动健康';
   }
 
@@ -129,12 +168,12 @@
       ? '点击后拉取云端数据，仅保存在本机'
       : '扫码后自动同步最近 30 天健康数据';
     if (logged) {
-      $('lgUid').textContent = `账号 ${st.user_id}`;
-      $('lgUsub').textContent = syncing
-        ? `正在后台同步 ${syncPct}%`
-        : (st.last_sync ? `上次同步 ${fmtTime(st.last_sync)}` : '已连接小米运动健康云端');
+      paintAvatar();
+      $('lgUid').textContent = nickName();
+      // 昵称在主行，账号 ID 常驻副行；同步进度只占状态行，别把 ID 顶掉
+      $('lgUsub').textContent = `ID: ${st.user_id}`;
       stopPoll();
-      if (!syncing) setState('');
+      if (!syncing) setState(st.last_sync ? `上次同步 ${fmtTime(st.last_sync)}` : '');
       const btn = $('lgSync');
       if (btn) {
         btn.disabled = syncing;
@@ -163,6 +202,7 @@
         if (s.logged_in) {
           stopPoll();
           await refreshStatus();
+          await refreshProfile();     // 刚拿到新账号，昵称头像马上补上
           renderPanes();
           setState(`已登录：账号 ${s.user_id}`, 'ok');
           logLine(`登录成功，账号 ${s.user_id}`);
@@ -315,9 +355,9 @@
       syncing = !!s.running;
       renderBar();
       if (syncing && !$('loginFold').hidden && cdTimer) {
-        // 倒计时期间状态行让位给倒计时，这里只更新账号卡副标题
-        const sub = $('lgUsub');
-        if (sub) sub.textContent = `正在后台同步 ${syncPct}%`;
+        // 倒计时期间状态行让位给倒计时，进度只留在左下角胶囊与按钮上
+        const btn = $('lgSync');
+        if (btn) btn.textContent = `同步中 ${syncPct}%…`;
       }
       if (syncing) return;
       stopSyncPoll();
@@ -390,13 +430,14 @@
     $('loginFold').hidden = false;
     refreshStatus().then(() => {
       renderPanes();
+      refreshProfile();       // 昵称/头像可能是这轮启动后才拉到的
       if (syncing) {
         setState(`正在后台同步 ${syncPct}%…`, 'ok');
         return;
       }
       if (isLoggedIn()) {
+        // 有同步记录就显示时间，没有就提示可以立刻拉一次
         if (!st.last_sync) setState('已登录，点击「立即同步」拉取云端数据', 'ok');
-        else setState('');
       } else {
         genQR(false);
       }
@@ -449,12 +490,20 @@
         syncPct = s.percent || syncPct;
         renderBar();
       });
+      // 昵称/头像在线刷新完成后由后端推过来
+      window.runtime.EventsOn('app:profile', (p) => {
+        me = p && p.logged_in ? p : null;
+        paintAvatar();
+        renderBar();
+        renderPanes();
+      });
     }
   }
 
   async function boot() {
     bind();
     await refreshStatus();
+    await refreshProfile();   // 昵称 + 头像（后端已把本地缓存读好，首屏就有）
     if (!G()) {
       setState('后端尚未就绪，登录与同步暂不可用', 'err');
       logLine('未检测到 Wails 绑定，登录/同步不可用');
@@ -551,6 +600,19 @@
         syncing,
         syncPct,
         acctText: $('acctSub').textContent,
+        acctTitle: $('acctTitle').textContent,
+        acctAvatar: (() => {
+          const i = $('acctAv');
+          if (!i) return null;
+          return {
+            w: i.offsetWidth, h: i.offsetHeight,
+            dataUri: (i.getAttribute('src') || '').startsWith('data:'),
+            radius: getComputedStyle(i.parentElement).borderRadius,
+            nat: i.naturalWidth,
+          };
+        })(),
+        profileNick: me ? me.nickname : '',
+        profileAvatarBytes: me && me.avatar ? me.avatar.length : 0,
         statusDbRows: st ? st.db_rows : 0,
         heroDate: $('heroDate').textContent,
         ringText: $('rings').innerText.replace(/\s+/g, ' ').slice(0, 60),

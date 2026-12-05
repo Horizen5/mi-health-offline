@@ -68,6 +68,18 @@ type LoginState struct {
 	LoginURL string `json:"login_url"`
 }
 
+// UserProfile 账号资料，供左下角账号栏与弹窗渲染。
+// Avatar 是 data:image/jpeg;base64,... —— WebView2 里别拿本地文件路径直接给 img。
+type UserProfile struct {
+	LoggedIn  bool   `json:"logged_in"`
+	UserID    string `json:"user_id"`
+	Nickname  string `json:"nickname"`
+	Avatar    string `json:"avatar"`
+	AvatarURL string `json:"avatar_url"`
+	Source    string `json:"source"` // online / cache / localdb / none
+	HasAvatar bool   `json:"has_avatar"`
+}
+
 type App struct {
 	ctx context.Context
 
@@ -84,6 +96,7 @@ type App struct {
 	exchanging bool
 	lastSync   string
 	imported   dash.ImportResult
+	profile    UserProfile
 	logs       []LogEntry
 }
 
@@ -132,6 +145,10 @@ func (a *App) startup(ctx context.Context) {
 	a.cfg = cfg
 	a.mu.Unlock()
 	a.log("ok", "已加载本地登录态（账号 %s，保存于 %s），无需重新扫码", cfg.UserID, cfg.SavedAt)
+
+	// 先把本地缓存的昵称/头像顶上，界面秒出；再去云端刷一遍（失败就保持缓存）
+	a.applyCachedProfile(cfg)
+	go a.refreshProfile(sess)
 
 	if ms, err := readManifest(); err == nil {
 		a.lastSync = ms.SyncedAt
@@ -306,6 +323,155 @@ func (a *App) AppStatus() AppStatus {
 	return out
 }
 
+// GetUserProfile 返回账号昵称与本地头像的 data URI。
+// 头像走 base64 而不是文件路径：WebView2 会拦本地文件引用。
+func (a *App) GetUserProfile() UserProfile {
+	a.mu.Lock()
+	p := a.profile
+	sess := a.sess
+	cfg := a.cfg
+	a.mu.Unlock()
+
+	if sess == nil {
+		return UserProfile{LoggedIn: false}
+	}
+	p.LoggedIn = true
+	if p.UserID == "" {
+		p.UserID = sess.UserID
+	}
+	if p.Nickname == "" && cfg != nil {
+		p.Nickname = cfg.Nickname
+		p.AvatarURL = cfg.AvatarURL
+	}
+	if !p.HasAvatar {
+		if uri, err := mifit.AvatarDataURI(); err == nil {
+			p.Avatar = uri
+			p.HasAvatar = true
+			if p.Source == "" {
+				p.Source = "cache"
+			}
+		}
+	}
+	return p
+}
+
+// applyCachedProfile 用配置文件与本地头像文件填内存，完全不联网。
+func (a *App) applyCachedProfile(cfg *mifit.StoredConfig) {
+	p := UserProfile{LoggedIn: true}
+	if cfg != nil {
+		p.UserID = cfg.UserID
+		p.Nickname = cfg.Nickname
+		p.AvatarURL = cfg.AvatarURL
+	}
+	if uri, err := mifit.AvatarDataURI(); err == nil {
+		p.Avatar = uri
+		p.HasAvatar = true
+	}
+	if p.Nickname != "" || p.HasAvatar {
+		p.Source = "cache"
+	}
+	a.mu.Lock()
+	a.profile = p
+	a.mu.Unlock()
+	if p.Nickname != "" || p.HasAvatar {
+		a.log("ok", "已读取本地账号资料：%s%s", maskNick(p.Nickname), avatarMark(p.HasAvatar))
+	}
+	a.emitProfile()
+}
+
+func avatarMark(has bool) string {
+	if has {
+		return "（含本地头像）"
+	}
+	return "（暂无头像缓存）"
+}
+
+func maskNick(nick string) string {
+	if nick == "" {
+		return "(未取到昵称)"
+	}
+	return nick
+}
+
+func (a *App) emitProfile() {
+	a.mu.Lock()
+	p := a.profile
+	a.mu.Unlock()
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "app:profile", p)
+	}
+}
+
+// refreshProfile 在线拉昵称 + 头像；失败则退回历史库扫描，再不行就保持缓存。
+func (a *App) refreshProfile(sess *mifit.Session) {
+	if sess == nil {
+		return
+	}
+	uid := sess.UserID
+
+	nick, icon, err := mifit.FetchUsersCard(uid)
+	if err != nil || (nick == "" && icon == "") {
+		if err != nil {
+			a.log("warn", "拉取账号资料失败：%v", err)
+		} else {
+			a.log("warn", "账号资料里没有昵称/头像字段")
+		}
+		a.mu.Lock()
+		hasLocal := a.profile.Nickname != "" || a.profile.HasAvatar
+		a.mu.Unlock()
+		if !hasLocal {
+			a.profileFromLocalDB(uid)
+		}
+		return
+	}
+
+	p := UserProfile{LoggedIn: true, UserID: uid, Nickname: nick, AvatarURL: icon, Source: "online"}
+	if icon != "" {
+		if n, derr := mifit.DownloadAvatar(icon); derr != nil {
+			a.log("warn", "头像下载失败：%v", derr)
+		} else {
+			a.log("info", "头像已缓存到本地（%d KB）", n/1024)
+		}
+	}
+	if uri, aerr := mifit.AvatarDataURI(); aerr == nil {
+		p.Avatar = uri
+		p.HasAvatar = true
+	}
+	a.mu.Lock()
+	a.profile = p
+	a.mu.Unlock()
+	if serr := mifit.SaveProfile(uid, nick, icon); serr != nil {
+		a.log("warn", "昵称写入配置失败：%v", serr)
+	}
+	a.log("ok", "账号资料已更新：%s%s", nick, avatarMark(p.HasAvatar))
+	a.emitProfile()
+}
+
+// profileFromLocalDB 断网兜底：翻历史导出库里的用户资料表。
+func (a *App) profileFromLocalDB(uid string) {
+	nick, icon, where := mifit.ScanLocalProfile()
+	if nick == "" && icon == "" {
+		a.log("info", "历史库里也没有账号资料，界面先显示默认人形头像")
+		return
+	}
+	p := UserProfile{LoggedIn: true, UserID: uid, Nickname: nick, AvatarURL: icon, Source: "localdb"}
+	if icon != "" {
+		if _, derr := mifit.DownloadAvatar(icon); derr != nil {
+			a.log("warn", "历史头像地址下载失败（离线属正常）：%v", derr)
+		}
+	}
+	if uri, aerr := mifit.AvatarDataURI(); aerr == nil {
+		p.Avatar = uri
+		p.HasAvatar = true
+	}
+	a.mu.Lock()
+	a.profile = p
+	a.mu.Unlock()
+	_ = mifit.SaveProfile(uid, nick, icon)
+	a.log("ok", "已从历史库（%s）恢复账号资料：%s", where, maskNick(nick))
+	a.emitProfile()
+}
+
 // GetLoginQRCode 生成新的扫码登录二维码。
 func (a *App) GetLoginQRCode() (QRInfo, error) {
 	a.mu.Lock()
@@ -427,6 +593,9 @@ func (a *App) finishLogin(qr *mifit.QRLoginSession) error {
 	a.mu.Lock()
 	a.qr = nil
 	a.mu.Unlock()
+
+	// 登录成功后立刻拉昵称与头像，界面不用等下一轮启动
+	go a.refreshProfile(sess)
 
 	a.log("info", "正在校验云端连通性…")
 	probe, err := sess.FetchFitnessKey("steps", time.Now().AddDate(0, 0, -1).Unix(), time.Now().Unix(), nil)
@@ -586,12 +755,14 @@ func (a *App) Logout() error {
 	}
 	a.sess = nil
 	a.cfg = nil
+	a.profile = UserProfile{}
 	a.mu.Unlock()
 
 	if err := mifit.RemoveConfig(); err != nil {
 		a.log("warn", "删除配置文件失败：%v", err)
 		return err
 	}
+	a.emitProfile()
 	a.log("info", "已退出登录，本地凭据已删除（已同步的数据仍在）")
 	return nil
 }

@@ -22,6 +22,10 @@ export function GetLogs() {
   return window['go']['main']['App']['GetLogs']();
 }
 
+export function GetUserProfile() {
+  return window['go']['main']['App']['GetUserProfile']();
+}
+
 export function Logout() {
   return window['go']['main']['App']['Logout']();
 }

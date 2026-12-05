@@ -22,6 +22,7 @@ type selfTestReport struct {
 	QRBytes   int            `json:"qr_png_bytes"`
 	QRStatus  string         `json:"qr_status"`
 	Dashboard map[string]any `json:"dashboard"`
+	Profile   map[string]any `json:"profile"`
 	Endpoints map[string]int `json:"endpoints"`
 	Checks    []string       `json:"checks"`
 	Errors    []string       `json:"errors"`
@@ -113,6 +114,44 @@ func runSelfTest() {
 		rep.Checks = append(rep.Checks, "signing path ok, server answered without error (unexpected)")
 	}
 
+	// 4) 账号资料：昵称 + 头像在线拉取 → 本地缓存 → data URI
+	profileOK := false
+	if cfg, err := mifit.ReadStoredConfig(); err == nil && cfg.UserID != "" {
+		info := map[string]any{"user_id": cfg.UserID, "cached_nickname": cfg.Nickname}
+		nick, icon, ferr := mifit.FetchUsersCard(cfg.UserID)
+		switch {
+		case ferr != nil:
+			info["fetch_error"] = ferr.Error()
+		default:
+			info["nickname"] = nick
+			info["avatar_url"] = icon
+			if _, derr := mifit.DownloadAvatar(icon); derr != nil {
+				info["download_error"] = derr.Error()
+			} else {
+				info["avatar_file"] = mifit.AvatarPath()
+				if st, serr := os.Stat(mifit.AvatarPath()); serr == nil {
+					info["avatar_bytes"] = st.Size()
+				}
+				if uri, aerr := mifit.AvatarDataURI(); aerr == nil {
+					info["data_uri_bytes"] = len(uri)
+					info["data_uri_prefix"] = uri[:min(len(uri), 34)]
+					profileOK = true
+				} else {
+					info["data_uri_error"] = aerr.Error()
+				}
+				if serr := mifit.SaveProfile(cfg.UserID, nick, icon); serr != nil {
+					info["save_error"] = serr.Error()
+				}
+			}
+		}
+		rep.Profile = info
+		rep.Checks = append(rep.Checks, fmt.Sprintf(
+			"account profile: nick=%v avatar=%v bytes data_uri=%v",
+			info["nickname"], info["avatar_bytes"], info["data_uri_bytes"]))
+	} else {
+		rep.Checks = append(rep.Checks, "account profile: 未登录，跳过")
+	}
+
 	badEndpoints := 0
 	for _, code := range rep.Endpoints {
 		if code != 200 {
@@ -120,7 +159,7 @@ func runSelfTest() {
 		}
 	}
 	rep.OK = len(rep.Errors) == 0 && badEndpoints == 0 &&
-		rep.QRBytes > 500 && (rep.QRStatus == "waiting" || rep.QRStatus == "scanned")
+		rep.QRBytes > 500 && (rep.QRStatus == "waiting" || rep.QRStatus == "scanned") && profileOK
 
 	out := filepath.Join(os.TempDir(), "mifit_selftest.json")
 	buf, _ := json.MarshalIndent(rep, "", "  ")

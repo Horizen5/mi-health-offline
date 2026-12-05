@@ -88,12 +88,16 @@ func decryptSecret(encoded string) ([]byte, error) {
 }
 
 // StoredConfig 是落盘的配置文件结构（凭据段为密文）。
+// Nickname / AvatarURL 是公开信息，明文存放，断网启动时直接拿来显示。
 type StoredConfig struct {
-	Version int    `json:"version"`
-	UserID  string `json:"user_id"`
-	Region  string `json:"region"`
-	SavedAt string `json:"saved_at"`
-	Payload string `json:"payload"`
+	Version   int    `json:"version"`
+	UserID    string `json:"user_id"`
+	Region    string `json:"region"`
+	SavedAt   string `json:"saved_at"`
+	Payload   string `json:"payload"`
+	Nickname  string `json:"nickname,omitempty"`
+	AvatarURL string `json:"avatar_url,omitempty"`
+	AvatarAt  string `json:"avatar_saved_at,omitempty"`
 }
 
 // Secret 是被加密保存的凭据内容。
@@ -128,6 +132,56 @@ func SaveConfig(s *Session, serviceToken string) error {
 		Region:  s.Region,
 		SavedAt: time.Now().Format(time.RFC3339),
 		Payload: enc,
+	}
+	// 昵称/头像不在凭据里，保存登录态时把已有的带过去，别被覆盖掉
+	if old, oerr := ReadStoredConfig(); oerr == nil && old.UserID == s.UserID {
+		cfg.Nickname = old.Nickname
+		cfg.AvatarURL = old.AvatarURL
+		cfg.AvatarAt = old.AvatarAt
+	}
+	buf, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := ConfigPath()
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
+		return fmt.Errorf("写入配置文件失败: %w", err)
+	}
+	return os.Rename(tmp, path)
+}
+
+// ReadStoredConfig 只读配置文件本身（不解密凭据）。
+func ReadStoredConfig() (*StoredConfig, error) {
+	buf, err := os.ReadFile(ConfigPath())
+	if err != nil {
+		return nil, err
+	}
+	var cfg StoredConfig
+	if err := json.Unmarshal(buf, &cfg); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+// SaveProfile 把昵称与头像地址并入配置文件，其余字段（含密文凭据）原样保留。
+func SaveProfile(userID, nickname, avatarURL string) error {
+	cfg, err := ReadStoredConfig()
+	if err != nil {
+		// 还没登录过，没有配置文件可改；直接忽略，昵称仍然走内存
+		return err
+	}
+	if userID != "" && cfg.UserID != "" && cfg.UserID != userID {
+		return fmt.Errorf("配置文件属于账号 %s，与 %s 不一致", cfg.UserID, userID)
+	}
+	if nickname != "" {
+		cfg.Nickname = nickname
+	}
+	if avatarURL != "" {
+		cfg.AvatarURL = avatarURL
+	}
+	if HasCachedAvatar() {
+		cfg.AvatarAt = time.Now().Format(time.RFC3339)
 	}
 	buf, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

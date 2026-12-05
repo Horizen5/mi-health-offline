@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>小米运动健康 · 数据看板 v1.3.0</title>
+<title>小米运动健康 · 数据看板 v1.4.0</title>
 <link rel="stylesheet" href="./app.css"/>
 <script src="./chart.umd.min.js"></script>
 <script src="./cselect.js"></script>
@@ -149,7 +149,7 @@
 <script src="./shell.js"></script>
 <!-- 左下角账号入口（未登录：点击登录并同步数据 / 已登录：账号 ID 与后台同步进度） -->
 <div class="acct" id="acctBar" role="button" tabindex="0" aria-live="polite">
-  <img src="./assets/icons/mi_app_icon.png" alt="小米运动健康"/>
+  <span class="acctav"><img id="acctAv" src="./assets/icons/avatar_default.png" alt=""/></span>
   <span class="txt">
     <b class="t1" id="acctTitle">未登录</b>
     <span class="t2" id="acctSub">点击登录并同步数据</span>
@@ -186,7 +186,7 @@
     <!-- 已登录：账号卡 + 同步范围 + 主按钮 -->
     <section class="lgpane" id="lgPaneUser" hidden>
       <div class="lgacct">
-        <span class="lgav"><img src="./assets/icons/avatar_default.png" alt=""/></span>
+        <span class="lgav"><img id="lgAv" src="./assets/icons/avatar_default.png" alt=""/></span>
         <div class="lgacctxt">
           <b id="lgUid">—</b>
           <span id="lgUsub">已连接小米运动健康云端</span>

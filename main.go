@@ -14,7 +14,7 @@ import (
 )
 
 // appVersion 与 wails.json 的 productVersion 保持一致
-const appVersion = "1.5.0"
+const appVersion = "1.5.1"
 
 //go:embed all:frontend/dist
 var assets embed.FS
@@ -63,8 +63,11 @@ func main() {
 		},
 		Windows: &windows.Options{
 			// 显式指定 WebView2 用户数据目录，避免默认路径不可写导致浏览器进程启动失败
-			WebviewUserDataPath:  filepath.Join(os.Getenv("LOCALAPPDATA"), "MiFitSync", "WebView2"),
-			WebviewGpuIsDisabled: true,
+			WebviewUserDataPath: filepath.Join(os.Getenv("LOCALAPPDATA"), "MiFitSync", "WebView2"),
+			/* 硬件加速：本机是 AMD RX 6700 XT，之前关掉 GPU 是排查空白的遗留设置。
+			   关掉后 WebView2 退回软件合成，滚动、图表悬停、弹窗过渡全部走 CPU 光栅，
+			   掉帧几乎都出在这里。现在默认交给 GPU，只有在缺少 D3D 的环境才会自动降级。 */
+			WebviewGpuIsDisabled: false,
 		},
 		OnStartup: app.startup,
 		Bind:      []interface{}{app},

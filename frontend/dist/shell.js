@@ -351,7 +351,11 @@
     }, 300);
   }
 
-  /* 后台进度：弹窗关掉以后，左下角胶囊继续显示「正在后台同步 xx%」。 */
+  /* 后台进度：弹窗关掉以后，左下角胶囊继续显示「正在后台同步 xx%」。
+     ---- 只在「真的在同步」时存在定时器 ----
+     同步一结束（running=false）立刻 clearInterval，静止状态下后台零 IPC；
+     窗口被最小化/切到后台时暂停查询（visibilitychange 里恢复），
+     避免隐藏窗口还在每 600ms 敲一次后端。 */
   function watchSync(seed) {
     syncing = true;
     syncPct = Math.max(syncPct, (seed && seed.percent) || 1);
@@ -359,7 +363,10 @@
     stopSyncPoll();
     const app = G();
     if (!app) return;
-    syncPoll = setInterval(async () => {
+
+    const tick = async () => {
+      if (!syncing) { stopSyncPoll(); return; }   // 兜底：状态已结束就别再发 IPC
+      if (document.hidden) return;                // 窗口不可见，本轮跳过
       let s;
       try {
         s = await app.SyncState();
@@ -376,14 +383,24 @@
         if (btn) btn.textContent = `同步中 ${syncPct}%…`;
       }
       if (syncing) return;
-      stopSyncPoll();
+      stopSyncPoll();                             // 结束即销毁定时器
       await finishSync(s);
-    }, 600);
+    };
+    syncPoll = setInterval(tick, 600);
+
+    /* 从后台切回前台时补一次，避免这段时间的进度跳跃 */
+    if (!watchSync.bound) {
+      watchSync.bound = true;
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && syncing && G()) tick();
+      });
+    }
   }
 
   async function finishSync(s) {
     syncing = false;
     syncPct = 100;
+    stopSyncPoll();          // 收尾再清一次，任何分支都不留定时器
     justSynced = !s || s.ok !== false;
     if (s && s.err) {
       setState('同步失败：' + s.err, 'err');

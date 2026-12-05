@@ -83,8 +83,14 @@ if (window.Chart) {
   Chart.defaults.color = CSS('--mut');
   /* 一律用 Object.assign 合并。整体赋值会把 Chart.js 自带的
      delay / loop / fn 等字段冲掉：tooltip 会直接不弹，动画器还会在
-     destroy 时抛 "_fn is not a function"。 */
-  Object.assign(Chart.defaults.animation, { duration: 520, easing: 'easeOutQuart' });
+     destroy 时抛 "_fn is not a function"。
+     现在动画整体关掉：换日、悬停要的是「瞬间跟手」，缓动只会把每一帧
+     都变成一次全画布重绘（250px 高的折线图逐帧重画 12~14 帧是纯浪费）。 */
+  Chart.defaults.animation = false;
+  Chart.defaults.animations = false;
+  /* 窗口拖拽时 Chart.js 自带的 ResizeObserver 会连发几十次 resize，
+     每次都要重算 scale 并清空画布。压到 150ms 合一帧。 */
+  Chart.defaults.resizeDelay = 150;
   Chart.defaults.plugins.legend.display = false;
   Object.assign(Chart.defaults.plugins.tooltip, {
     displayColors: false, padding: 10, cornerRadius: 10,
@@ -102,6 +108,11 @@ function mk(id, cfg) {
   }
   const el = $(id);
   if (!el) return null;
+  /* 一键关动画：柱状图、空态图、折线图全都在这里过一遍，
+     不用逐个 cfg 去写 animation:false。 */
+  cfg.options = cfg.options || {};
+  if (cfg.options.animation === undefined) cfg.options.animation = false;
+  if (cfg.options.animations === undefined) cfg.options.animations = false;
   charts[id] = new Chart(el, cfg);
   return charts[id];
 }
@@ -367,6 +378,48 @@ function renderWeek(items) {
   $('tagWeek').textContent = r ? `日均 ${num(r.avg)} 步` : '暂无数据';
 }
 
+/* ------------------------------------------------------------ 折线抽稀
+   LTTB（Largest-Triangle-Three-Buckets）：把 N 个点压到 threshold 个，
+   保留每桶里「与前后两点围出三角形面积最大」的那个点 —— 峰谷不会丢，
+   视觉曲线与原始数据基本重合，但 Canvas 要描的点少一个数量级。
+   一天心率最多 1440 个点，全画等于每次悬停都重走 1440 段贝塞尔。 */
+function lttb(pts, threshold) {
+  const n = pts.length;
+  if (!n || n <= threshold || threshold < 3) return pts;
+
+  const out = new Array(threshold);
+  const every = (n - 2) / (threshold - 2);
+  let a = 0;
+  out[0] = pts[0];
+
+  for (let i = 0; i < threshold - 2; i++) {
+    // 下一桶的均值点：当作三角形的第三个顶点
+    let avgX = 0, avgY = 0;
+    const r0 = Math.floor((i + 1) * every) + 1;
+    const r1 = Math.min(Math.floor((i + 2) * every) + 1, n);
+    const len = Math.max(1, r1 - r0);
+    for (let j = r0; j < r1; j++) { avgX += pts[j].x; avgY += pts[j].y; }
+    avgX /= len; avgY /= len;
+
+    // 当前桶里挑面积最大的
+    const s0 = Math.floor(i * every) + 1;
+    const s1 = Math.min(Math.floor((i + 1) * every) + 1, n - 1);
+    const ax = pts[a].x, ay = pts[a].y;
+    let best = s0, maxArea = -1;
+    for (let j = s0; j < s1; j++) {
+      const area = Math.abs((ax - avgX) * (pts[j].y - ay) - (ax - pts[j].x) * (avgY - ay));
+      if (area > maxArea) { maxArea = area; best = j; }
+    }
+    out[i + 1] = pts[best];
+    a = best;
+  }
+  out[threshold - 1] = pts[n - 1];
+  return out;
+}
+
+/* 折线最多画多少个点 */
+const LINE_MAX_POINTS = 300;
+
 /* ------------------------------------------------------------ 渲染：折线 */
 function renderLine(id, items, field, color, unit) {
   const host = $(id).parentElement;
@@ -378,14 +431,16 @@ function renderLine(id, items, field, color, unit) {
     mk(id, { type: 'line', data: { datasets: [] } });
     return null;
   }
+  /* 统计口径必须用原始点：均值/极值如果按抽稀后的点算会漂 */
   const vals = pts.map((p) => p.y);
   const mn = Math.min(...vals), mx = Math.max(...vals), avg = Math.round(vals.reduce((a, c) => a + c, 0) / vals.length);
+  const drawn = lttb(pts, LINE_MAX_POINTS);
 
   mk(id, {
     type: 'line',
     data: {
       datasets: [{
-        data: pts, borderColor: color, borderWidth: 1.8,
+        data: drawn, borderColor: color, borderWidth: 1.8,
         pointRadius: 0, pointHoverRadius: 3.5, pointHoverBorderWidth: 2,
         pointHoverBackgroundColor: '#fff', pointHoverBorderColor: color,
         fill: true, backgroundColor: grad(id, color, '38'), tension: 0.32,
@@ -393,7 +448,12 @@ function renderLine(id, items, field, color, unit) {
     },
     options: {
       responsive: true, maintainAspectRatio: false,
+      animation: false, animations: false,
+      /* 抽稀后每个点代表一小段时间，index 模式仍是「鼠标最近的那个采样点」 */
       interaction: { mode: 'index', intersect: false },
+      parsing: false,          // data 已是 {x,y}，跳过解析直接画
+      normalized: true,         // 声明 x 已升序，省掉内部排序
+      spanGaps: true,
       plugins: {
         tooltip: {
           callbacks: {
@@ -521,6 +581,8 @@ const CAL = {
   cursor: null,      // 快捷跳转栏当前停留的月份 'YYYY-MM'
   jumping: null,     // 正在跳转的目标月，用于屏蔽滚动反推
   offsets: [],       // [{ym, top}] 每个月份块在滚动内容里的绝对位置
+  years: [],         // ['2020', ..., '2026']
+  year: null,        // 当前渲染的年份（只画这一年的 12 个月）
 };
 
 const WD = ['日', '一', '二', '三', '四', '五', '六'];
@@ -602,14 +664,36 @@ function calMonthHTML(ym) {
   return out.join('');
 }
 
+/* 某个年份下实际有数据的月份（升序） */
+function calMonthsOf(y) {
+  const ys = String(y);
+  return CAL.months.filter((m) => m.slice(0, 4) === ys);
+}
+
+/* 只渲染当前选中年份的 12 个月。
+   一次性铺满 2020~2026 是 79 个月、约 3,500 个按钮节点，弹窗一开就要做一次
+   全量样式重排；按年渲染后每次只有 ~400 个节点，切换年份再重建。 */
 function calRender() {
   const scroll = $('calScroll');
   const keep = scroll.scrollTop;
   const parts = ['<div class="calwd">' + ['一', '二', '三', '四', '五', '六', '日'].map((x) => `<span>${x}</span>`).join('') + '</div>'];
-  for (const ym of CAL.months) parts.push(calMonthHTML(ym));
+  const list = calMonthsOf(CAL.year);
+  for (const ym of list) parts.push(calMonthHTML(ym));
   scroll.innerHTML = parts.join('');
   calOffsets();                     // innerHTML 会把 scrollTop 归零，此时量位置最准
   scroll.scrollTop = keep;
+}
+
+/* 切换渲染年份：只重建这一年的 12 个月 */
+function calSetYear(year) {
+  const y = String(year);
+  if (!CAL.years.includes(y)) return false;
+  if (CAL.year === y) return true;
+  CAL.year = y;
+  calRender();
+  const ys = $('calYear');
+  if (ys && ys.value !== y) ys.value = y;
+  return true;
 }
 
 /* 缓存每个月份块的位置，滚动时二分查找，避免每帧 93 次 getBoundingClientRect */
@@ -648,6 +732,8 @@ function calPad() {
 
 function calJumpTo(ym) {
   if (!ym || !CAL.months.includes(ym)) return;
+  // 目标月不在当前渲染年份里：先只重建那一年的 12 个月
+  if (ym.slice(0, 4) !== CAL.year) calSetYear(ym.slice(0, 4));
   const sc = $('calScroll');
   calOffsets();                      // 每次现量，避免字体/主题变化后缓存失真
   const off = CAL.offsets.find((o) => o.ym === ym);
@@ -691,12 +777,14 @@ function calStep(delta) {
 /* 年份/月份下拉变动 → 就近落到有数据的月份 */
 function calPickYM(y, m) {
   const want = `${y}-${pad(m)}`;
-  if (CAL.months.includes(want)) return calJumpTo(want);
+  const list = calMonthsOf(y);
+  if (list.length) {
+    calSetYear(y);                             // 先切年份，再落到目标月
+    return calJumpTo(list.includes(want) ? want : (m === 12 ? list[list.length - 1] : list[0]));
+  }
   const { first, last } = calNavBounds();
-  if (want < first) return calJumpTo(first);
-  if (want > last) return calJumpTo(last);
-  const near = CAL.months.filter((x) => x.slice(0, 4) === String(y));
-  if (near.length) return calJumpTo(m === 12 ? near[near.length - 1] : near[0]);
+  if (want <= first) return calJumpTo(first);
+  if (want >= last) return calJumpTo(last);
   return calJumpTo(CAL.months[CAL.months.length - 1]);
 }
 
@@ -799,6 +887,9 @@ function calOpen() {
   $('btnCal').setAttribute('aria-expanded', 'true');
   CAL.open = true;
   calUserScrolled = false;
+  /* 打开时永远先落到选中日期所在年，避免「明明选中 2021 却渲染 2026」 */
+  const openYm = (STATE.date || CAL.max || '').slice(0, 4);
+  if (openYm && openYm !== CAL.year && CAL.years.includes(openYm)) CAL.year = openYm;
   calRender();
   calSummary();
   calScrollToSelected();
@@ -892,14 +983,18 @@ async function initCalendar() {
   CAL.min = c.min_date;
   CAL.max = c.max_date;
   CAL.months = monthsBetween((CAL.min || '').slice(0, 7), (CAL.max || '').slice(0, 7));
+  CAL.years = [...new Set(CAL.months.map((x) => x.slice(0, 4)))];
+  /* 默认只渲染「当前选中日期所在年」，没有则退回最新一年 */
+  CAL.year = ((STATE.date || CAL.max || '').slice(0, 4)) || CAL.years[CAL.years.length - 1] || null;
+  if (!CAL.years.includes(CAL.year)) CAL.year = CAL.years[CAL.years.length - 1] || null;
   CAL.ready = true;
 
   $('calFoot').innerHTML =
     `<span>${CAL.min} ~ ${CAL.max}</span><span>${num(c.total_dates)} 天有记录</span>`;
 
   /* 年份 / 月份快选器：把 7 年跨度压成两次点击 */
-  const years = [...new Set(CAL.months.map((x) => x.slice(0, 4)))];
-  $('calYear').innerHTML = years.map((y) => `<option value="${y}">${y}年</option>`).join('');
+  $('calYear').innerHTML = CAL.years.map((y) => `<option value="${y}">${y}年</option>`).join('');
+  if (CAL.year) $('calYear').value = CAL.year;
   $('calMonth').innerHTML = Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}">${i + 1}月</option>`).join('');
   if (window.CSelect) {
     window.CSelect.enhance($('calYear'));
@@ -1100,34 +1195,12 @@ async function init() {
 
   await loadAll();
 
-  /* 20MB 的 MiSansVF 放到首屏之后：系统已经装了 MiSans 就一步都不走，
-     没装才在后台把内嵌字体注册进来，主线程不会为它卡住首帧。 */
-  setTimeout(loadBundledFont, 900);
-
   /* 深链接：?cal=1 直接展开日历，可配 &view=week|month 与 &date=YYYY-MM-DD */
   const qp = new URLSearchParams(location.search);
   if (qp.get('cal') === '1') {
     setCalView(qp.get('view') || 'day');
     calOpen();
   }
-}
-
-/* 内嵌 MiSans：等首屏画完再注册，避免 20MB 字体拖慢启动 */
-let fontTried = false;
-function loadBundledFont() {
-  if (fontTried) return;
-  fontTried = true;
-  try {
-    if (!window.FontFace || !document.fonts) return;
-    if (document.fonts.check('14px "MiSans"')) return;   // 系统已有，白拿
-    const ff = new FontFace('MiSans', 'url(./assets/fonts/MiSansVF.ttf)', {
-      weight: '100 900', style: 'normal', display: 'swap',
-    });
-    ff.load().then((f) => {
-      document.fonts.add(f);
-      if (CAL.open) calJumpTo(CAL.cursor);   // 字体换了行高会变，日历重新落位
-    }).catch(() => {});
-  } catch (e) { /* 字体失败不影响任何功能 */ }
 }
 
 init().catch((e) => {
@@ -1164,6 +1237,18 @@ async function refreshAfterSync() {
   if (target && target !== keep) return goToDate(target, { from: 'sync' });
   return loadAll();
 }
+
+/* 窗口缩放：Chart.js 那条线由 defaults.resizeDelay = 150 合并；
+   这里补一条同样 150ms 防抖的「日历位置重算」。拖拽窗口时不必每帧去量
+   12 个月块的位置，松手后再算一次就够。 */
+let __rzTimer = 0;
+window.addEventListener('resize', () => {
+  if (__rzTimer) return;
+  __rzTimer = setTimeout(() => {
+    __rzTimer = 0;
+    if (CAL.open) { calOffsets(); calScrollToSelected(); }
+  }, 150);
+}, { passive: true });
 
 window.__dash = {
   reload: () => loadAll(),

@@ -8,10 +8,25 @@
          health_sleep_detail_spo2_line_color#09D2DF  血氧
    ========================================================================== */
 
-/* 字体：这里不再声明 @font-face —— 20MB 的 MiSansVF 一旦写进 CSS，
-   浏览器就会在首帧前开始下载并参与首屏排版。改由 app.js 在首屏渲染完后
-   用 FontFace 按需注册（系统已装 MiSans 的话根本不会去下载）。
-   字体栈本身保持原样，未注册时先用系统黑体兜底。 */
+/* 字体：MiSans 已由 20MB 的可变字体（MiSansVF，29,608 字形）精简为两个静态字重 ——
+   400 常规 / 650 半粗，各 1.8MB，字形表是「页面出现的字 + GB2312 全集 + 中文标点」。
+   原来那份 VF 从来没真正生效过（document.fonts.check 对未安装字体也返回 true，
+   判断被短路），白白占了 20MB 包体；现在写死 @font-face，渲染的字形确定、可缓存。
+   缺字（极生僻的人名/地名）自动回落到系统黑体，不会出现豆腐块。 */
+@font-face {
+  font-family: "MiSans";
+  src: url("./assets/fonts/MiSans-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "MiSans";
+  src: url("./assets/fonts/MiSans-Semibold.ttf") format("truetype");
+  font-weight: 600 750;
+  font-style: normal;
+  font-display: swap;
+}
 
 :root {
   /* 业务主色 */
@@ -43,8 +58,10 @@
   --warn: #f59e0b;
   --bad: #ef4444;
 
-  --shadow: 0 1px 2px rgba(23, 24, 28, .04), 0 12px 28px -16px rgba(23, 24, 28, .14);
-  --shadow-lg: 0 2px 6px rgba(23, 24, 28, .05), 0 24px 48px -24px rgba(23, 24, 28, .22);
+  /* 单层轻阴影：多层 + 大负偏移的阴影会让 Chromium 每帧重算模糊半径，
+     卡片一多就成了滚动的固定开销。这里只留一层 6px 的柔和投影。 */
+  --shadow: 0 1px 3px rgba(23, 24, 28, .06);
+  --shadow-lg: 0 6px 18px rgba(23, 24, 28, .10);
   --r-lg: 20px;
   --r-md: 14px;
   --r-sm: 10px;
@@ -67,8 +84,8 @@ html[data-theme="dark"] {
   --bd2: #1f232b;
 
   --st-awake: #3a414d;
-  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 12px 28px -16px rgba(0, 0, 0, .7);
-  --shadow-lg: 0 2px 6px rgba(0, 0, 0, .4), 0 24px 48px -24px rgba(0, 0, 0, .85);
+  --shadow: 0 1px 3px rgba(0, 0, 0, .55);
+  --shadow-lg: 0 6px 18px rgba(0, 0, 0, .6);
 
   --ctl-bd: rgba(255, 255, 255, .10);
   --ctl-bg: #1e222a;
@@ -93,10 +110,12 @@ body {
 .num { font-variant-numeric: tabular-nums; }
 
 /* ---------------------------------------------------------------- 顶栏 */
+/* 吸顶栏原来是 backdrop-filter: blur(12px) + 半透明底：
+   每滚一帧 Chromium 都要把栏下整块内容重新高斯模糊一次，是滚动掉帧的头号来源。
+   改成不透明底色后零合成开销，视觉上几乎看不出差别。 */
 .top {
   position: sticky; top: 0; z-index: 30;
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: saturate(1.6) blur(12px);
+  background: var(--bg);
   border-bottom: 1px solid var(--bd);
 }
 .top .in {
@@ -165,15 +184,19 @@ main { max-width: 1280px; margin: 0 auto; padding: 22px 24px 56px; }
   background: var(--panel); border: 1px solid var(--bd); border-radius: var(--r-lg);
   padding: 16px 18px; box-shadow: var(--shadow);
   display: flex; align-items: center; gap: 14px;
-  transition: transform .2s, box-shadow .2s;
+  contain: layout paint;
+  transition: transform .14s;
 }
-.ring:hover { transform: translateY(-2px); box-shadow: var(--shadow-lg); }
+/* 悬停只抬起 1px、不再改阴影：改阴影等于改模糊半径，必须重绘整块 */
+.ring:hover { transform: translateY(-1px); }
 .ring svg { width: 76px; height: 76px; flex: 0 0 auto; }
 .ring .track { stroke: var(--bd2); stroke-width: 8; fill: none; }
 .ring .val {
   stroke-linecap: round; stroke-width: 8; fill: none;
   transform: rotate(-90deg); transform-origin: 50% 50%;
-  transition: stroke-dashoffset .9s cubic-bezier(.22, 1, .36, 1);
+  /* 原来 0.9s 的 stroke-dashoffset 过渡：每次换日 4 个环一起逐帧重绘 SVG。
+     换日要的是「立刻对上」，直接落地。 */
+  transition: none;
 }
 .ring .ico { width: 19px; height: 19px; border-radius: 50%; opacity: .95; flex: 0 0 auto; }
 .ring .lab { font-size: 12px; color: var(--mut); display: flex; align-items: center; gap: 5px; }
@@ -189,9 +212,10 @@ main { max-width: 1280px; margin: 0 auto; padding: 22px 24px 56px; }
   position: relative; overflow: hidden;
   background: var(--panel); border: 1px solid var(--bd); border-radius: var(--r-lg);
   padding: 15px 17px; box-shadow: var(--shadow);
-  transition: transform .2s, box-shadow .2s;
+  contain: layout paint;
+  transition: transform .14s;
 }
-.card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lg); }
+.card:hover { transform: translateY(-1px); }
 .card .k { font-size: 12px; color: var(--mut); display: flex; align-items: center; gap: 6px; padding-right: 74px; }
 .card .k img { width: 18px; height: 18px; border-radius: 50%; opacity: .95; flex: 0 0 auto; }
 .card .v { font-size: 25px; font-weight: 650; letter-spacing: -.025em; margin-top: 5px; display: flex; align-items: baseline; gap: 4px; }
@@ -212,6 +236,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 22px 24px 56px; }
 .panel {
   background: var(--panel); border: 1px solid var(--bd); border-radius: var(--r-lg);
   padding: 16px 18px 12px; box-shadow: var(--shadow);
+  contain: layout paint;
 }
 .panel h3 {
   margin: 0 0 12px; font-size: 14px; font-weight: 600;
@@ -221,7 +246,8 @@ main { max-width: 1280px; margin: 0 auto; padding: 22px 24px 56px; }
 /* 线性图标已裁掉留白，比圆形徽标略小一档，视觉大小才一致 */
 .panel h3 img.i-d, .panel h3 img.i-n { width: 16px; height: 16px; border-radius: 0; }
 .panel h3 .tag { margin-left: auto; font-size: 11.5px; color: var(--mut); font-weight: 400; }
-.chart { position: relative; height: 250px; }
+/* 图表容器：canvas 重绘范围锁在这里，别让悬停/换日连带整页重排 */
+.chart { position: relative; height: 250px; contain: layout paint; will-change: transform; }
 .chart.tall { height: 288px; }
 .empty { color: var(--mut); font-size: 12.5px; text-align: center; padding: 26px 0; }
 
@@ -230,8 +256,9 @@ main { max-width: 1280px; margin: 0 auto; padding: 22px 24px 56px; }
   display: flex; height: 28px; border-radius: 9px; overflow: hidden;
   background: var(--bd2); margin: 4px 0 12px; gap: 1px;
 }
-.stagebar i { display: block; height: 100%; transition: filter .15s; }
-.stagebar i:hover { filter: brightness(1.12); }
+.stagebar i { display: block; height: 100%; }
+/* 悬停只改不透明度（合成层操作），不碰 filter —— filter 会让浏览器每帧重新跑一遍亮度矩阵 */
+.stagebar i:hover { opacity: .82; }
 .legend { display: flex; gap: 18px; font-size: 12px; color: var(--mut); flex-wrap: wrap; }
 .legend b { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; vertical-align: 1px; }
 .legend .v { color: var(--fg2); font-weight: 600; }
@@ -453,14 +480,16 @@ button.mini:hover { border-color: var(--c-brand); color: var(--c-brand); }
   background: var(--panel);
   border: 1px solid var(--ctl-bd);
   border-radius: 12px;
-  box-shadow: 0 2px 6px rgba(23, 24, 28, .05), 0 18px 40px -18px rgba(23, 24, 28, .28);
+  box-shadow: 0 4px 14px rgba(23, 24, 28, .10);
   scrollbar-width: none;
   -ms-overflow-style: none;
+  will-change: transform;
+  contain: layout paint;
   animation: csIn .14s ease-out;
 }
 .csmenu::-webkit-scrollbar { width: 0; height: 0; }
 html[data-theme="dark"] .csmenu {
-  box-shadow: 0 2px 6px rgba(0, 0, 0, .45), 0 18px 40px -16px rgba(0, 0, 0, .8);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .5);
 }
 @keyframes csIn {
   from { opacity: 0; transform: translateY(-4px) scale(.99); }
@@ -515,8 +544,10 @@ html[data-theme="dark"] .themebtn svg { transform: translate(0, 0); }
 /* ------------------------------------------------------------ 浮层 */
 .calfold { position: fixed; inset: 0; z-index: 60; }
 .calfold[hidden] { display: none; }
-.calfold::before { content: ""; position: absolute; inset: 0; background: rgba(17, 19, 24, 0); }
-.calfold.open::before { background: rgba(17, 19, 24, .12); }
+/* 遮罩：纯半透明深色，没有任何 backdrop-filter —— 全屏高斯模糊在 WebView2 里
+   是「每帧重算整屏」的量级，弹窗开着时连底下滚动都跟着掉帧。 */
+.calfold::before { content: ""; position: absolute; inset: 0; background: rgba(15, 23, 42, 0); }
+.calfold.open::before { background: rgba(15, 23, 42, .45); }
 
 .calpanel {
   position: absolute;
@@ -529,8 +560,10 @@ html[data-theme="dark"] .themebtn svg { transform: translate(0, 0); }
   border: 1px solid var(--bd);
   border-radius: 22px;
   padding: 15px 13px 8px;
-  box-shadow: 0 2px 8px rgba(23, 24, 28, .06), 0 28px 64px -22px rgba(23, 24, 28, .3);
-  animation: calIn .22s cubic-bezier(.22, 1, .36, 1);
+  box-shadow: 0 8px 28px rgba(23, 24, 28, .16);
+  will-change: transform;
+  contain: layout paint;
+  animation: calIn .16s ease-out;
 }
 @keyframes calIn {
   from { opacity: 0; transform: translateY(-8px) scale(.985); }
@@ -708,9 +741,10 @@ html[data-theme="dark"] .themebtn svg { transform: translate(0, 0); }
   border-radius: 13px;
   background: rgba(20, 22, 28, .95);
   color: #fff; font-size: 12px; line-height: 1.5;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, .16), 0 18px 40px -16px rgba(0, 0, 0, .55);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
   pointer-events: none;
-  opacity: 0; transition: opacity .12s ease;
+  will-change: transform;
+  opacity: 0; transition: opacity .1s linear;
 }
 .ctip.on { opacity: 1; }
 .ctip[hidden] { display: none; }

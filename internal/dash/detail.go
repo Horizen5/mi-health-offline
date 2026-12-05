@@ -22,8 +22,12 @@ type metricDef struct {
 }
 
 var metricDefs = map[string]metricDef{
-	"steps":      {"steps", "步数", "步", true, "sum"},
-	"calories":   {"calories", "活动热量", "kcal", true, "sum"},
+	"steps":    {"steps", "步数", "步", true, "sum"},
+	"calories": {"calories", "活动热量", "kcal", true, "sum"},
+	// 距离与楼层是「当日目标」里的另外两个环，指标本身就在 daily_summary 里，
+	// 给它们各补一条详情定义，四个环才都能点开。
+	"distance":   {"distance", "距离", "km", true, "sum"},
+	"floors":     {"floors", "楼层", "层", true, "sum"},
 	"rest_hr":    {"rest_hr", "静息心率", "bpm", true, "avg"},
 	"heart_rate": {"heart_rate", "心率", "bpm", false, "avg"},
 	"spo2":       {"spo2", "血氧饱和度", "%", false, "avg"},
@@ -133,21 +137,42 @@ func (b *bucket) avg() float64 {
 	return b.v / float64(b.n)
 }
 
+// fmtAt 极值标签上的时间戳。按粒度的自然单位取，年粒度写「2026」而不是
+// 「2026-01」，周粒度的点是整天的桶，带 00:00 只是噪音。
 func fmtAt(ms int64, grain string) string {
 	t := time.UnixMilli(ms).In(tz8)
 	switch grain {
 	case "year":
-		return t.Format("2006-01")
+		return t.Format("2006")
 	case "month":
-		return t.Format("01-02")
+		return t.Format("2006-01")
 	case "week":
-		return t.Format("01-02 15:04")
+		return t.Format("01-02")
 	default:
 		return t.Format("15:04")
 	}
 }
 
 func fmtDay(ms int64) string { return time.UnixMilli(ms).In(tz8).Format("01-02") }
+
+// fmtRangeEnd 详情页副标题的区间端点。原来的写法一律按「月-日」，
+// 年粒度就变成「01-01 ~ 01-01」，看不出是 2020 到 2026。
+func fmtRangeEnd(ms int64, grain string, span int64) string {
+	t := time.UnixMilli(ms).In(tz8)
+	switch grain {
+	case "year":
+		return t.Format("2006")
+	case "month":
+		return t.Format("2006-01")
+	case "week":
+		return t.Format("01-02")
+	}
+	// 日粒度有两种：单日高频采样给时刻，近 30 天趋势给月日
+	if span > 2*dayMS {
+		return t.Format("01-02")
+	}
+	return t.Format("15:04")
+}
 
 // MetricDetail 组装一个指标在指定粒度下的详情。
 func (s *Store) MetricDetail(metric, date, grain, compare string) map[string]any {
@@ -181,13 +206,91 @@ func weekStart(d string) string {
 	return t.AddDate(0, 0, -back).Format("2006-01-02")
 }
 
+// intradayDetail 步数 / 活动热量的「日」视图：00:00 ~ 24:00 的时段分布。
+//
+// 只有这两个指标有云端原始切片；其它日汇总指标（静息心率等）一天一个值，
+// 画 48 根柱子纯属造数据。切到周/月/年仍走按天/按月的聚合，所以这里只接管 day。
+func (s *Store) intradayDetail(def metricDef, d string, compare string) (map[string]any, bool) {
+	items, ok := s.intradayItems(def.Key, d)
+	if !ok {
+		return nil, false
+	}
+	vals := make([]float64, 0, len(items))
+	total, peak, peakAt, active := 0.0, -1.0, int64(0), 0
+	for _, it := range items {
+		v, _ := it["v"].(float64)
+		vals = append(vals, v)
+		total += v
+		if v > 0 {
+			active++
+		}
+		if v > peak {
+			peak, peakAt = v, it["_t"].(int64)
+		}
+	}
+
+	out := s.detailShell(def, d, "day", items, vals)
+	start := dayStartMs(d)
+	out["grain_unit"] = "天"
+	out["intraday"] = true
+	out["bucket_ms"] = sliceBucketMS
+	out["from_ms"], out["to_ms"] = start, start+dayMS
+	// 这里的 min/max 是「单个 30 分钟桶」的极值，不是日总量，统计口径单独给
+	stats := map[string]any{"count": len(items), "buckets": 48, "active": active, "sum": round1(total)}
+	if peak > 0 {
+		stats["max"] = round1(peak)
+		stats["peak_at"] = peakAt
+	}
+	out["stats"] = stats
+
+	// 时段视图的极值只给「峰值时段」和「有活动的时段数」：
+	// 48 根柱里必然有一串 0，按通用逻辑算出来的「最低 0 步」没有任何意义。
+	pills := []map[string]any{}
+	if peak > 0 {
+		pills = append(pills, map[string]any{
+			"kind": "max", "label": "峰值时段", "value": round1(peak), "unit": def.Unit,
+			"at": peakAt, "text": fmtAt(peakAt, "day"),
+		})
+	}
+	pills = append(pills, map[string]any{
+		"kind": "count", "label": "有活动时段", "value": active, "unit": "个",
+		"text": "30 分钟一档", "at": nil,
+	})
+	out["extrema"] = pills
+
+	if ov := s.dayOverview(d, def.Key); ov != nil {
+		if a, b := s.sliceSpan(d); a > 0 {
+			ov["span"] = sliceSpanText(a, b)
+		}
+		out["day_overview"] = ov
+	}
+	out["sources"] = s.sourceDevices(d)
+	out["related"] = s.dailyRelated(def.Key, d)
+	if compare != "" {
+		// 切片只能覆盖单日，叠加日汇总类指标会是一条平线；留给周/月/年视图
+		out["compare_hint"] = "时段视图不提供叠加对比"
+	}
+	return out, true
+}
+
 func (s *Store) dailyMetricDetail(def metricDef, d, grain, compare string) map[string]any {
+	if grain == "day" && (def.Key == "steps" || def.Key == "calories") {
+		if out, ok := s.intradayDetail(def, d, compare); ok {
+			return out
+		}
+	}
 	db, release := s.lease()
 	defer release()
 
 	col := def.Key
-	if def.Key == "calories" {
+	switch def.Key {
+	case "calories":
 		col = "COALESCE(NULLIF(active_calories,0), calories)"
+	case "distance":
+		// 库里存的是米，界面按公里读；换算放在 SQL 里，前端的取值口径统一
+		col = "COALESCE(distance_m,0)/1000.0"
+	case "floors":
+		col = "COALESCE(floors,0)"
 	}
 	var from string
 	switch grain {
@@ -273,6 +376,11 @@ func (s *Store) dailyMetricDetail(def metricDef, d, grain, compare string) map[s
 
 	out := s.detailShell(def, d, grain, items, vals)
 	out["grain_unit"] = map[string]string{"day": "天", "week": "周", "month": "月", "year": "年"}[grain]
+	// 「日」视图本该是 24 小时分布，但历史日期没有原始切片，只能退回日汇总趋势。
+	// 标出来，免得用户以为这是当天的时间轴。
+	if grain == "day" {
+		out["intraday_missing"] = true
+	}
 
 	if compare != "" {
 		out["compare"] = s.compareSeries(compare, d, grain, items, true)
@@ -408,8 +516,9 @@ func (s *Store) detailShell(def metricDef, d, grain string, items []map[string]a
 	}
 	from, to := "", ""
 	if len(items) > 0 {
-		from = fmtAt(items[0]["_t"].(int64), "month")
-		to = fmtAt(items[len(items)-1]["_t"].(int64), "month")
+		a := items[0]["_t"].(int64)
+		b := items[len(items)-1]["_t"].(int64)
+		from, to = fmtRangeEnd(a, grain, b-a), fmtRangeEnd(b, grain, b-a)
 	}
 	out := map[string]any{
 		"ok": true, "metric": def.Key, "label": def.Label, "unit": def.Unit,
@@ -540,6 +649,20 @@ func (s *Store) dailyRelated(metric, d string) []map[string]any {
 			{"label": "步数", "value": n(steps), "unit": "步", "metric": "steps"},
 			{"label": "总热量", "value": f(cal), "unit": "kcal"},
 			{"label": "距离", "value": kmTxt(dist), "unit": distUnit(dist)},
+			{"label": "静息心率", "value": n(restHR), "unit": "bpm", "metric": "rest_hr"},
+		}
+	case "distance":
+		return []map[string]any{
+			{"label": "步数", "value": n(steps), "unit": "步", "metric": "steps"},
+			{"label": "活动热量", "value": f(act), "unit": "kcal", "metric": "calories"},
+			{"label": "静息心率", "value": n(restHR), "unit": "bpm", "metric": "rest_hr"},
+			{"label": "睡眠", "value": minTxt(sleepMin), "unit": "", "metric": "sleep"},
+		}
+	case "floors":
+		return []map[string]any{
+			{"label": "步数", "value": n(steps), "unit": "步", "metric": "steps"},
+			{"label": "距离", "value": kmTxt(dist), "unit": distUnit(dist), "metric": "distance"},
+			{"label": "活动热量", "value": f(act), "unit": "kcal", "metric": "calories"},
 			{"label": "静息心率", "value": n(restHR), "unit": "bpm", "metric": "rest_hr"},
 		}
 	case "rest_hr":

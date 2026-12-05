@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>小米运动健康 · 数据看板 v0.2.0</title>
+<title>小米运动健康 · 数据看板 v0.2.1</title>
 <link rel="stylesheet" href="./app.css"/>
 <script src="./chart.umd.min.js"></script>
 <script src="./cselect.js"></script>
@@ -32,6 +32,19 @@
       <svg class="ic-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
       <svg class="ic-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.5M12 18.9v2.5M2.6 12h2.5M18.9 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M18.7 5.3l-1.8 1.8M7.1 16.9l-1.8 1.8"/></svg>
     </button>
+    <!-- 设置 + 账号：与主题按钮同高同圆角，横向排在工具栏最右侧 -->
+    <button id="btnSettings" class="icon setbtn" type="button" title="设置中心" aria-label="设置中心">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 15.4a3.4 3.4 0 1 0 0-6.8 3.4 3.4 0 0 0 0 6.8z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M19.4 13.9c.06-.44.06-1.36 0-1.8l1.6-1.2-1.6-2.8-1.9.7c-.36-.3-.76-.54-1.2-.72L15.9 6h-3.2l-.4 2.1c-.44.18-.84.42-1.2.72l-1.9-.7-1.6 2.8 1.6 1.2c-.06.44-.06 1.36 0 1.8l-1.6 1.2 1.6 2.8 1.9-.7c.36.3.76.54 1.2.72l.4 2.1h3.2l.4-2.1c.44-.18.84-.42 1.2-.72l1.9.7 1.6-2.8-1.6-1.2z"
+          fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+      </svg>
+    </button>
+    <div class="tacct" id="acctBar" role="button" tabindex="0" aria-live="polite" title="账号与同步">
+      <span class="tavatar"><img id="acctAv" src="./assets/icons/avatar_default.png" alt=""/></span>
+      <b id="acctTitle">未登录</b>
+      <i class="tdot" id="acctDot" aria-hidden="true"></i>
+    </div>
   </div>
 </div></div>
 
@@ -82,8 +95,8 @@
 
   <section class="sec"><h2>关键指标</h2><div class="cards" id="cards"></div></section>
 
-  <section class="sec"><h2>活动趋势</h2>
-    <div class="grid2">
+  <section class="sec"><h2>趋势</h2>
+    <div class="gridtrend">
       <div class="panel">
         <h3><img src="./assets/icons/metric_step.webp" alt=""/>步数<span class="tag" id="tagSteps"></span></h3>
         <div class="chart tall"><canvas id="cSteps"></canvas></div>
@@ -92,11 +105,6 @@
         <h3><img class="i-d" src="./assets/icons/ui_history_day.png" alt=""/><img class="i-n" src="./assets/icons/ui_history_night.png" alt=""/>近 14 天对比<span class="tag" id="tagWeek"></span></h3>
         <div class="chart tall"><canvas id="cWeek"></canvas></div>
       </div>
-    </div>
-  </section>
-
-  <section class="sec"><h2>心率 · 血氧 · 压力</h2>
-    <div class="grid3">
       <div class="panel">
         <h3><img src="./assets/icons/metric_heart.webp" alt=""/>心率<span class="tag" id="tagHr"></span></h3>
         <div class="chart"><canvas id="cHr"></canvas></div>
@@ -109,21 +117,18 @@
         <h3><img src="./assets/icons/metric_stress.webp" alt=""/>压力<span class="tag" id="tagStress"></span></h3>
         <div class="chart"><canvas id="cStress"></canvas></div>
       </div>
-    </div>
-  </section>
-
-  <section class="sec"><h2>睡眠</h2>
-    <div class="panel" id="pSleep">
-      <h3><img src="./assets/icons/metric_sleep.webp" alt=""/>最近一夜 分期<span class="tag" id="tagSleep"></span></h3>
-      <div class="stagebar" id="stagebar"></div>
-      <div class="legend">
-        <span><b style="background:var(--st-deep)"></b>深睡 <span class="v num" id="lgDeep">-</span></span>
-        <span><b style="background:var(--st-light)"></b>浅睡 <span class="v num" id="lgLight">-</span></span>
-        <span><b style="background:var(--st-rem)"></b>REM <span class="v num" id="lgRem">-</span></span>
-        <span><b style="background:var(--st-awake)"></b>清醒 <span class="v num" id="lgAwake">-</span></span>
-        <span style="margin-left:auto">评分 <span class="v num" id="lgScore">-</span></span>
+      <div class="panel" id="pSleep">
+        <h3><img src="./assets/icons/metric_sleep.webp" alt=""/>最近一夜 分期<span class="tag" id="tagSleep"></span></h3>
+        <div class="stagebar" id="stagebar"></div>
+        <div class="legend">
+          <span><b style="background:var(--st-deep)"></b>深睡 <span class="v num" id="lgDeep">-</span></span>
+          <span><b style="background:var(--st-light)"></b>浅睡 <span class="v num" id="lgLight">-</span></span>
+          <span><b style="background:var(--st-rem)"></b>REM <span class="v num" id="lgRem">-</span></span>
+          <span><b style="background:var(--st-awake)"></b>清醒 <span class="v num" id="lgAwake">-</span></span>
+          <span style="margin-left:auto">评分 <span class="v num" id="lgScore">-</span></span>
+        </div>
+        <div class="sleeplist" id="sleepList"></div>
       </div>
-      <div class="sleeplist" id="sleepList"></div>
     </div>
   </section>
 
@@ -147,26 +152,6 @@
 
 <script type="module" src="./app.js"></script>
 <script src="./shell.js"></script>
-<!-- 左下角账号入口（未登录：点击登录并同步数据 / 已登录：账号 ID 与后台同步进度） -->
-<div class="dock" id="dock">
-  <div class="acct" id="acctBar" role="button" tabindex="0" aria-live="polite">
-    <span class="acctav"><img id="acctAv" src="./assets/icons/avatar_default.png" alt=""/></span>
-    <span class="txt">
-      <b class="t1" id="acctTitle">未登录</b>
-      <span class="t2" id="acctSub">点击登录并同步数据</span>
-    </span>
-    <span class="acctprog" id="acctProg" hidden><i style="width:0%"></i></span>
-    <i class="dotx" aria-hidden="true"></i>
-  </div>
-  <button class="gearbtn" id="btnSettings" type="button" title="设置中心" aria-label="设置中心">
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M12 15.4a3.4 3.4 0 1 0 0-6.8 3.4 3.4 0 0 0 0 6.8z" fill="none" stroke="currentColor" stroke-width="1.6"/>
-      <path d="M19.4 13.9c.06-.44.06-1.36 0-1.8l1.6-1.2-1.6-2.8-1.9.7c-.36-.3-.76-.54-1.2-.72L15.9 6h-3.2l-.4 2.1c-.44.18-.84.42-1.2.72l-1.9-.7-1.6 2.8 1.6 1.2c-.06.44-.06 1.36 0 1.8l-1.6 1.2 1.6 2.8 1.9-.7c.36.3.76.54 1.2.72l.4 2.1h3.2l.4-2.1c.44-.18.84-.42 1.2-.72l1.9.7 1.6-2.8-1.6-1.2z"
-        fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-    </svg>
-  </button>
-  <span class="verbadge" id="dockVer">v0.2.0</span>
-</div>
 
 <!-- 指标详情（首页卡片下钻，SPA 视图切换，不刷新页面） -->
 <div class="detail" id="detailView" hidden>
@@ -200,10 +185,13 @@
   <div class="dextrema" id="dExtrema"></div>
 
   <div class="panel dchartpanel">
+    <div class="dnote" id="dNote" hidden></div>
     <div class="chart dchart"><canvas id="cDetail"></canvas></div>
     <div class="dlegend" id="dLegend"></div>
     <div class="dzoomhint">滚轮缩放 · 按住拖动平移 · 双击复位</div>
   </div>
+
+  <div class="dday" id="dDay" hidden></div>
 
   <div class="drel" id="dRelated"></div>
 
@@ -249,7 +237,7 @@
         <button class="lgbtn ghost" id="setOpenDir" type="button">打开目录</button>
         <button class="lgbtn" id="setChangeDir" type="button">更改存放目录</button>
       </div>
-      <p class="sethint">换到 D 盘会整库复制并校验行数，成功后删除原文件；路径写进 <code>app_settings.json</code>，升级 exe 不会丢。</p>
+      <p class="sethint">迁移至新目录后自动校验数据完整性，后续升级版本无需重新设置。</p>
     </section>
 
     <section class="setsec">
@@ -258,7 +246,7 @@
         <button class="lgbtn" id="setBackup" type="button">导出数据库备份</button>
         <button class="lgbtn" id="setImport" type="button">导入并合并数据库</button>
       </div>
-      <p class="sethint">合并用 ATTACH + INSERT OR IGNORE，按日期与时间戳去重，只补空缺，不覆盖已有记录。</p>
+      <p class="sethint">导入后自动按日期与时间去重，仅补充缺失数据，不覆盖已有记录。</p>
     </section>
 
     <section class="setsec">
@@ -279,13 +267,13 @@
         <button class="lgbtn" id="exMd" type="button">Markdown 报告</button>
         <button class="lgbtn" id="exJson" type="button">JSON 原始包</button>
       </div>
-      <p class="sethint">CSV 包内含日汇总 / 睡眠明细 / 运动记录 / 生理采样四张表，开头写入 UTF-8 BOM，Excel 双击不乱码。</p>
+      <p class="sethint">内含日汇总、睡眠明细、运动记录、生理采样四张表，Excel 双击即可打开、不乱码。</p>
     </section>
 
     <div class="setmsg" id="setMsg" hidden></div>
     <footer class="setfoot">
       <span>小米运动健康 · 离线数据看板</span>
-      <span class="verbadge" id="setVer">v0.2.0</span>
+      <span class="verbadge" id="setVer">v0.2.1</span>
     </footer>
   </div>
 </div>

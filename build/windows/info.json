@@ -5,8 +5,8 @@
 	},
 	"info": {
 		"0409": {
-			"ProductVersion": "0.2.0",
-			"FileVersion": "0.2.0",
+			"ProductVersion": "0.2.1",
+			"FileVersion": "0.2.1",
 			"CompanyName": "{{.Info.CompanyName}}",
 			"FileDescription": "小米运动健康离线版",
 			"LegalCopyright": "{{.Info.Copyright}}",

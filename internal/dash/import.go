@@ -212,6 +212,7 @@ type ImportResult struct {
 	Vital       int    `json:"vital"`
 	Sleep       int    `json:"sleep"`
 	Workouts    int    `json:"workouts"`
+	Slices      int64  `json:"slices"`
 	Purged      int64  `json:"purged"`
 	GeneratedAt string `json:"generated_at"`
 }
@@ -544,6 +545,14 @@ func ImportSynced(dataDir, dbPath string) (ImportResult, error) {
 			}
 			res.Report++
 		}
+	}
+
+	// 时段切片：步数 / 活动热量的日视图靠它画 00:00 ~ 24:00 的分布。
+	// 同一份切片按 (metric, ts_ms, sid) upsert，反复同步不会累加。
+	if n, err := ingestSlicesTx(tx, dataDir); err != nil {
+		return res, err
+	} else {
+		res.Slices = n
 	}
 
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO etl_meta(key, value) VALUES

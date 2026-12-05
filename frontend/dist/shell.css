@@ -11,74 +11,61 @@ body > main { padding-bottom: 84px; }
 /* 作者样式里的 display:block 会盖掉 UA 的 [hidden]{display:none}，这里显式兜底 */
 [hidden] { display: none !important; }
 
-/* ------------------------------------------------------------ 左下角账号栏 */
-/* 左下角悬浮栏：胶囊 + 设置齿轮 + 版本角标，z-index 压在最上层不被遮挡 */
-.dock {
-  position: fixed; left: 18px; bottom: 18px; z-index: 70;
-  display: flex; align-items: center; gap: 8px;
-}
-.verbadge {
-  font-size: 11px; color: var(--mut);
-  letter-spacing: .02em; font-variant-numeric: tabular-nums;
-  /* 胶囊底色：它悬在图表上方，没有底就看不清 */
-  display: inline-flex; align-items: center;
-  height: 22px; padding: 0 9px;
-  background: var(--panel);
-  border: 1px solid var(--ctl-bd);
-  border-radius: 999px;
-  box-shadow: var(--shadow);
-  user-select: none;
-}
-.gearbtn {
-  width: 36px; height: 36px; flex: 0 0 auto;
-  display: inline-flex; align-items: center; justify-content: center;
-  padding: 0; margin: 0;
-  border-radius: 50%;
-  border: 1px solid var(--ctl-bd);
-  background: var(--panel); color: var(--mut);
-  cursor: pointer; box-shadow: var(--shadow);
-  transition: color .16s, border-color .16s, transform .14s;
-}
-.gearbtn svg { width: 18px; height: 18px; display: block; }
-.gearbtn:hover { color: var(--c-brand); border-color: color-mix(in srgb, var(--c-brand) 40%, var(--ctl-bd)); transform: rotate(18deg); }
-.gearbtn:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-brand) 42%, transparent); outline-offset: 2px; }
+/* ------------------------------------------------------------ 顶栏账号与设置 */
+/* 原来是左下角一整块悬浮胶囊：它压在图表上方、弹窗打开时还会露在遮罩外面，
+   底部那行趋势图的右下角也一直被挡着。现在收进顶栏右侧，与其它控件同高。 */
+body > main { padding-bottom: 16px; }
 
-.acct {
-  display: flex; align-items: center; gap: 10px;
-  padding: 7px 15px 7px 8px;
-  /* 左下角胶囊原来也是毛玻璃：它固定在视口上，底下的内容一滚就要重算模糊。
-     改成实心面板色，滚动的合成开销直接归零。 */
-  background: var(--panel);
-  border: 1px solid var(--ctl-bd);
-  border-radius: 999px; box-shadow: var(--shadow);
+.ctl > .setbtn {
+  width: 36px; min-width: 36px; padding: 0;
+  color: var(--fg2);
+}
+.setbtn svg {
+  width: 18px; height: 18px; display: block;
+  transition: transform .18s ease;
+  transform-origin: 50% 50%;
+}
+.setbtn:hover { color: var(--fg); }
+.setbtn:hover svg { transform: rotate(30deg); }
+
+.tacct {
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 36px; padding: 0 11px 0 6px;
+  border: 1px solid var(--ctl-bd); border-radius: 10px;
+  background: var(--ctl-bg); color: var(--fg2);
   cursor: pointer; user-select: none;
-  contain: layout paint;
-  transition: border-color .16s, transform .14s;
-  max-width: 360px;
+  max-width: 230px;
+  transition: background .16s, border-color .16s, color .16s;
 }
-.acct:hover {
-  transform: translateY(-1px);
-}
-.acct:active { transform: translateY(0); }
-.acct:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-brand) 42%, transparent); outline-offset: 2px; }
-/* 真实小米头像：36px 圆形、cover 裁切、极细边框；未登录时退回灰色人形轮廓 */
-.acct .acctav {
-  width: 36px; height: 36px; flex: 0 0 auto;
+.tacct:hover { background: var(--ctl-hover); border-color: var(--ctl-bd); color: var(--fg); }
+.tacct:active { transform: translateY(.5px); }
+.tacct:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-brand) 42%, transparent); outline-offset: 1px; }
+
+/* 24px 圆形头像：和 36px 的胶囊内高刚好留出上下各 6px 的呼吸空间 */
+.tavatar {
+  width: 24px; height: 24px; flex: 0 0 auto;
   border-radius: 50%; overflow: hidden; display: block;
   background: color-mix(in srgb, var(--fg) 8%, transparent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent);
 }
-.acct .acctav img { width: 100%; height: 100%; display: block; object-fit: cover; }
-html[data-theme="dark"] .acct .acctav img { filter: brightness(.86); }
-.acct .txt { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
-.acct .t1 { font-size: 12.5px; font-weight: 600; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.acct .t2 { font-size: 11.5px; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.acct .dotx { width: 6px; height: 6px; border-radius: 50%; background: var(--mut); flex: 0 0 auto; margin-left: 3px; }
-.acct.on .dotx { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 16%, transparent); }
-
-/* 后台同步：绿点呼吸 + 细进度条，弹窗关掉后进度就在这里看 */
-.acct.sync { border-color: color-mix(in srgb, var(--ok) 34%, var(--ctl-bd)); }
-.acct.sync .dotx {
+.tavatar img { width: 100%; height: 100%; display: block; object-fit: cover; }
+html[data-theme="dark"] .tavatar img { filter: brightness(.86); }
+.tacct b {
+  font-size: 12.5px; font-weight: 500; color: var(--fg);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  max-width: 132px;
+}
+/* 未登录：昵称灰一档，点开就是登录 */
+.tacct.guest b { color: var(--mut); font-weight: 400; }
+.tdot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--mut); flex: 0 0 auto;
+}
+.tacct.on .tdot {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 16%, transparent);
+}
+.tacct.sync .tdot {
   background: var(--ok);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent);
   animation: acctPulse 1.4s ease-in-out infinite;
@@ -88,19 +75,25 @@ html[data-theme="dark"] .acct .acctav img { filter: brightness(.86); }
   50% { opacity: .45; transform: scale(.78); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .acct.sync .dotx { animation: none; }
+  .tacct.sync .tdot { animation: none; }
+  .setbtn:hover svg { transform: none; }
 }
-.acctprog {
-  width: 44px; height: 3px; flex: 0 0 auto; margin-left: 2px;
-  border-radius: 999px; overflow: hidden;
-  background: color-mix(in srgb, var(--ok) 18%, transparent);
+
+/* 版本号只在设置中心底部出现，界面角落不再单独悬挂 */
+.verbadge {
+  font-size: 11px; color: var(--mut);
+  letter-spacing: .02em; font-variant-numeric: tabular-nums;
+  display: inline-flex; align-items: center;
+  height: 22px; padding: 0 9px;
+  background: var(--panel2);
+  border: 1px solid var(--ctl-bd);
+  border-radius: 999px;
+  user-select: none;
 }
-.acctprog i {
-  display: block; height: 100%; width: 0;
-  border-radius: 999px; background: var(--ok);
-  transition: width .45s cubic-bezier(.3, .9, .4, 1);
+
+@media (max-width: 900px) {
+  .tacct b { max-width: 78px; }
 }
-.acct .t2 { font-variant-numeric: tabular-nums; }
 
 /* ------------------------------------------------------------ 遮罩 */
 /* 纯半透明深色，去掉 backdrop-filter: blur(2px)：
@@ -120,6 +113,7 @@ html[data-theme="dark"] .acct .acctav img { filter: brightness(.86); }
   position: relative;
   width: 384px; max-width: 100%;
   max-height: 88vh; overflow: auto;
+  overscroll-behavior: contain;
   padding: 26px 28px 18px;
   background: var(--panel); color: var(--fg);
   border: 1px solid var(--ctl-bd); border-radius: 20px;
@@ -324,6 +318,7 @@ html[data-theme="dark"] .lgdays button.on { background: var(--panel2); }
 /* 折叠日志：默认收起 */
 .lglog {
   margin: 10px 0 0; padding: 10px 12px; max-height: 148px; overflow: auto;
+  overscroll-behavior: contain;
   font: 11px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace;
   color: var(--mut); background: var(--panel2);
   border: 1px solid var(--ctl-bd); border-radius: 10px;
@@ -348,6 +343,7 @@ html[data-theme="dark"] .lgdays button.on { background: var(--panel2); }
   position: relative;
   width: 560px; max-width: 100%;
   max-height: 90vh; overflow: auto;
+  overscroll-behavior: contain;
   padding: 24px 26px 16px;
   background: var(--panel); color: var(--fg);
   border: 1px solid var(--ctl-bd); border-radius: 20px;
@@ -414,5 +410,4 @@ html[data-theme="dark"] .setbox { box-shadow: 0 8px 28px rgba(0, 0, 0, .6); }
 
 @media (max-width: 720px) {
   .setbox { width: 100%; padding: 20px 18px 14px; }
-  .dock .verbadge { display: none; }
 }

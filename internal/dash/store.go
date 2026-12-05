@@ -61,6 +61,14 @@ CREATE TABLE IF NOT EXISTS workout_records (
   raw_json TEXT, sid TEXT, UNIQUE (sid, sport_key, start_ms)
 );
 CREATE TABLE IF NOT EXISTS etl_meta (key TEXT PRIMARY KEY, value TEXT);
+-- 步数 / 热量的日内切片：按 30 分钟桶、跨设备取最大值后再累加。
+-- 「日」视图的 00:00 ~ 24:00 分布靠它，没有这张表只能退回单根柱子。
+CREATE TABLE IF NOT EXISTS step_slices (
+  metric TEXT NOT NULL, ts_ms INTEGER NOT NULL, date TEXT NOT NULL,
+  sid TEXT NOT NULL, value REAL NOT NULL,
+  PRIMARY KEY (metric, ts_ms, sid)
+);
+CREATE INDEX IF NOT EXISTS idx_slice_date ON step_slices(date, metric);
 -- 分日期/分指标查询的索引：历史底座合并进来以后 vital_samples 有 200 万行，
 -- 没有这些索引，按日期聚合和脏数据清理都要全表扫，一次导入能卡几分钟。
 CREATE INDEX IF NOT EXISTS idx_vital_date ON vital_samples(date, metric_type);

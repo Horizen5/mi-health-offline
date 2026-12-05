@@ -29,6 +29,15 @@
 
   const nowHM = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
 
+  /* 弹窗打开时锁住背景滚动。锁计数写在 body.dataset 上，
+     日历弹窗（app.js）用的是同一套约定，两边各加各的、各减各的。 */
+  function lockBodyScroll(on) {
+    const b = document.body;
+    const n = Math.max(0, (+b.dataset.scrollLock || 0) + (on ? 1 : -1));
+    b.dataset.scrollLock = n;
+    b.style.overflow = n > 0 ? 'hidden' : '';
+  }
+
   /* ------------------------------------------------------------ 日志（折叠） */
 
   function logLine(text) {
@@ -117,27 +126,16 @@
     const logged = isLoggedIn();
     bar.classList.toggle('on', logged && !syncing);
     bar.classList.toggle('sync', syncing);
+    bar.classList.toggle('guest', !logged);
 
-    const prog = $('acctProg');
-    if (prog) {
-      prog.hidden = !syncing;
-      const fill = prog.firstElementChild;
-      if (fill) fill.style.width = Math.max(2, syncPct) + '%';
-    }
-
-    $('acctTitle').textContent = nickName();
+    const title = $('acctTitle');
+    if (title) title.textContent = syncing ? `同步 ${syncPct}%` : nickName();
     paintAvatar();
-    if (syncing) {
-      $('acctSub').textContent = `正在后台同步 (${syncPct}%)…`;
-    } else if (logged) {
-      const id = `ID: ${st.user_id}`;
-      $('acctSub').textContent = justSynced ? `${id} · 刚刚同步` : id;
-    } else {
-      $('acctSub').textContent = '点击登录并同步数据';
-    }
-    bar.title = logged
-      ? `${nickName()} · ID: ${st.user_id} · 版本 v${st.version}`
-      : '点击扫码登录小米运动健康';
+    bar.title = syncing
+      ? `${nickName()} · 正在后台同步 ${syncPct}%`
+      : (logged
+        ? `${nickName()} · ID: ${st.user_id}${justSynced ? ' · 刚刚同步' : ''} · 版本 v${st.version}`
+        : '点击扫码登录小米运动健康');
   }
 
   async function refreshStatus() {
@@ -468,7 +466,9 @@
 
   function openModal() {
     if (window.CSelect) window.CSelect.closeAll();
+    if (!$('loginFold').hidden) return;
     $('loginFold').hidden = false;
+    lockBodyScroll(true);
     refreshStatus().then(() => {
       renderPanes();
       refreshProfile();       // 昵称/头像可能是这轮启动后才拉到的
@@ -486,8 +486,10 @@
   }
 
   function closeModal() {
+    if ($('loginFold').hidden) return;
     clearCountdown();          // 关闭只停倒计时，后台同步继续跑
     $('loginFold').hidden = true;
+    lockBodyScroll(false);
     stopPoll();
     if (syncing) renderBar();
   }
@@ -639,8 +641,8 @@
         loggedIn: isLoggedIn(),
         syncing,
         syncPct,
-        acctText: $('acctSub').textContent,
-        acctTitle: $('acctTitle').textContent,
+        acctText: $('acctTitle') ? $('acctTitle').textContent : '',
+        acctTitle: $('acctTitle') ? $('acctTitle').textContent : '',
         acctAvatar: (() => {
           const i = $('acctAv');
           if (!i) return null;
@@ -666,7 +668,7 @@
 
   /* ------------------------------------------------------------ 设置中心 */
 
-  const SET_VERSION = '0.2.0';
+  const SET_VERSION = '0.2.1';
 
   function setMsg(text, kind) {
     const el = $('setMsg');
@@ -717,7 +719,9 @@
 
   async function openSettings() {
     if (window.CSelect) window.CSelect.closeAll();
+    if (!$('setFold').hidden) return;
     $('setFold').hidden = false;
+    lockBodyScroll(true);
     setMsg('');
     if (!$('setFrom').value) setRangeQuick('30');
     await refreshSettings();
@@ -725,7 +729,9 @@
   }
 
   function closeSettings() {
+    if ($('setFold').hidden) return;
     $('setFold').hidden = true;
+    lockBodyScroll(false);
   }
 
   /* 一次性动作按钮：执行期间禁用，避免连点重复复制几百 MB */

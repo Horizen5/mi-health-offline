@@ -164,11 +164,24 @@ function shift(color, k) {
 
 const STATE = { date: null, dates: [], hours: 168, year: null, defaultDate: null };
 
+/* 弹窗打开时锁住背景滚动：滚轮一滑背后的看板就跟着走，弹窗看着像在抖。
+   锁计数存在 body.dataset 上，壳层（shell.js）用的是同一套约定，互不打架。 */
+function lockBodyScroll(on) {
+  const b = document.body;
+  const n = Math.max(0, (+b.dataset.scrollLock || 0) + (on ? 1 : -1));
+  b.dataset.scrollLock = n;
+  b.style.overflow = n > 0 ? 'hidden' : '';
+}
+
 /* ------------------------------------------------------------ 组件 */
-function ring(label, icon, big, unit, val, target, color) {
+function ring(label, icon, big, unit, val, target, color, metric) {
   const pct = target ? Math.min(100, Math.round((100 * val) / target)) : 0;
   const R = 32, CIRC = 2 * Math.PI * R, off = CIRC * (1 - pct / 100), over = pct >= 100;
-  return `<div class="ring">
+  /* 四个环同样可以下钻：步数 / 热量 / 距离 / 楼层 各自有详情页 */
+  const drill = metric
+    ? ` data-metric="${metric}" tabindex="0" role="button" aria-label="${label} 详情"`
+    : '';
+  return `<div class="ring"${drill}>
     <svg viewBox="0 0 76 76" aria-hidden="true">
       <circle class="track" cx="38" cy="38" r="${R}"></circle>
       <circle class="val" cx="38" cy="38" r="${R}" stroke="${over ? C.step : color}"
@@ -186,11 +199,15 @@ function card(title, icon, value, unit, sub, deltaHtml, sparkSvg, metric) {
   const drill = metric
     ? ` data-metric="${metric}" tabindex="0" role="button" aria-label="${title} 详情"`
     : '';
+  /* 可点击的提示只留一个右上角细线箭头，默认完全隐形：
+     右下角那句「查看详情 ↗」是纯文字水印，压在留白上很生硬。 */
+  const arrow = metric
+    ? `<span class="goico" aria-hidden="true"><svg viewBox="0 0 14 14"><path d="M3.8 10.2L10.2 3.8M10.2 3.8H5M10.2 3.8v5.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`
+    : '';
   return `<div class="card"${drill}>
     <div class="k">${icon ? `<img src="./assets/icons/${icon}" alt=""/>` : ''}${title}</div>
     <div class="v num">${value}<span class="u">${unit || ''}</span></div>
-    ${deltaHtml || ''}${sub ? `<div class="x">${sub}</div>` : ''}${sparkSvg || ''}
-    ${metric ? '<span class="go">查看详情 ↗</span>' : ''}
+    ${deltaHtml || ''}${sub ? `<div class="x">${sub}</div>` : ''}${sparkSvg || ''}${arrow}
   </div>`;
 }
 
@@ -215,30 +232,22 @@ function renderRings(ov, goals) {
   const g = (goals && goals[0] && goals[0].goals) || {};
   const target = (k, fb) => (g[k] && g[k].target) || fb;
   $('rings').innerHTML =
-    ring('步数', 'metric_step.webp', ov.steps_today || 0, '步', ov.steps_today || 0, target('steps', 10000), C.step) +
-    ring('热量', 'metric_calorie.webp', ov.calories_today || 0, 'kcal', ov.calories_today || 0, target('calories', 300), C.cal) +
-    ring('距离', 'metric_distance.webp', (ov.distance_today || 0) / 1000, 'km', (ov.distance_today || 0) / 1000, target('distance_km', 5), C.spo2) +
-    ring('楼层', 'metric_floors.webp', ov.floors_today || 0, '层', ov.floors_today || 0, target('floors', 10), C.sleep);
+    ring('步数', 'metric_step.webp', ov.steps_today || 0, '步', ov.steps_today || 0, target('steps', 10000), C.step, 'steps') +
+    ring('热量', 'metric_calorie.webp', ov.calories_today || 0, 'kcal', ov.calories_today || 0, target('calories', 300), C.cal, 'calories') +
+    ring('距离', 'metric_distance.webp', (ov.distance_today || 0) / 1000, 'km', (ov.distance_today || 0) / 1000, target('distance_km', 5), C.spo2, 'distance') +
+    ring('楼层', 'metric_floors.webp', ov.floors_today || 0, '层', ov.floors_today || 0, target('floors', 10), C.sleep, 'floors');
 }
 
 /* ------------------------------------------------------------ 渲染：指标卡 */
 function renderCards(ov, ctx) {
-  const hr = ctx.hr || [], spo2 = ctx.spo2 || [], stepsDaily = ctx.steps || [];
+  const hr = ctx.hr || [], spo2 = ctx.spo2 || [];
   const hrVals = hr.map((x) => x.bpm).filter((v) => v != null);
   const spVals = spo2.map((x) => x.spo2).filter((v) => v != null);
   const sl = ov.sleep_last;
-  const slDur = sl ? Math.max(0, (sl.device_wake_up_time - sl.bedtime)) : 0;
 
+  /* 只留与第一排「当日目标」不重复的四张：步数 / 热量 / 距离 / 楼层
+     已经在环形进度里，第二排再摆一遍纯属占位置。 */
   $('cards').innerHTML =
-    card('步数', 'metric_step.webp', num(ov.steps_today), '步',
-      `距离 ${km(ov.distance_today)} · 近 7 天日均 ${num(ov.steps_7d_avg)} 步`,
-      deltaTag(ov.steps_today, ov.steps_prev),
-      spark(stepsDaily.slice(-14).map((x) => x.steps), C.step), 'steps') +
-
-    card('活动热量', 'metric_calorie.webp', num(ov.calories_today), 'kcal',
-      `活动热量 ${num(ov.active_calories)} · 距离 ${km(ov.distance_today)}`,
-      deltaTag(ov.calories_today, ov.calories_prev), '', 'calories') +
-
     card('静息心率', 'metric_heart.webp', ov.rest_hr ?? '—', 'bpm',
       ov.avg_hr ? `全天均值 ${ov.avg_hr} bpm` : '暂无当日均值', '', '', 'rest_hr') +
 
@@ -887,7 +896,8 @@ function calPaintSelection() {
 }
 
 function calOpen() {
-  if (!CAL.ready) return;
+  if (!CAL.ready || CAL.open) return;
+  lockBodyScroll(true);
   $('calFold').hidden = false;
   void $('calFold').offsetWidth;
   $('calFold').classList.add('open');
@@ -921,6 +931,7 @@ function calOpen() {
 function calClose() {
   if (!CAL.open) return;
   CAL.open = false;
+  lockBodyScroll(false);
   $('calFold').classList.remove('open');
   $('calFold').hidden = true;
   $('btnCal').setAttribute('aria-expanded', 'false');
@@ -1129,7 +1140,7 @@ async function init() {
     <div class="skl" style="width:76px;height:76px;border-radius:50%"></div>
     <div style="flex:1"><div class="skl" style="height:11px;width:52%"></div>
     <div class="skl" style="height:19px;width:78%;margin-top:8px"></div></div></div>`).join('');
-  $('cards').innerHTML = [1, 2, 3, 4, 5, 6].map(() => `<div class="card">
+  $('cards').innerHTML = [1, 2, 3, 4].map(() => `<div class="card">
     <div class="skl" style="height:11px;width:46%"></div>
     <div class="skl" style="height:23px;width:62%;margin-top:10px"></div></div>`).join('');
 
@@ -1182,7 +1193,12 @@ async function init() {
   bindDetailUI();
 
   /* 事件：所有换日入口统一走 goToDate，保证下拉框 / 标题 / 图表 / 日历选中项永远一致 */
-  $('date').onchange = (e) => goToDate(e.target.value, { from: 'select' });
+  /* 标题先落地再去取数据：换日时左上角那行「YYYY 年 M 月 D 日」不允许慢半拍 */
+  $('date').onchange = (e) => {
+    const ds = e.target.value;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(ds)) renderDateHeader(ds);
+    goToDate(ds, { from: 'select' });
+  };
   $('range').onchange = (e) => { STATE.hours = +e.target.value; loadAll(); };
   $('sportType').onchange = () => loadAll();
   $('btnTheme').onclick = () => {
@@ -1282,6 +1298,8 @@ window.__dash = {
 const METRIC_META = {
   steps: { label: '步数', icon: 'metric_step.webp', color: C.step, unit: '步' },
   calories: { label: '活动热量', icon: 'metric_calorie.webp', color: C.cal, unit: 'kcal' },
+  distance: { label: '距离', icon: 'metric_distance.webp', color: C.spo2, unit: 'km' },
+  floors: { label: '楼层', icon: 'metric_floors.webp', color: C.sleep, unit: '层' },
   rest_hr: { label: '静息心率', icon: 'metric_heart.webp', color: C.hr, unit: 'bpm' },
   heart_rate: { label: '心率', icon: 'metric_heart.webp', color: C.hr, unit: 'bpm' },
   spo2: { label: '血氧饱和度', icon: 'metric_spo2.webp', color: C.spo2, unit: '%' },
@@ -1314,8 +1332,12 @@ function detailMeta(k) {
 function fmtStamp(ms, grain, span) {
   const d = new Date(ms);
   if (grain === 'year') return `${d.getFullYear()}/${pad(d.getMonth() + 1)}`;
-  if (grain === 'month') return `${d.getMonth() + 1}/${d.getDate()}`;
-  if (grain === 'week') return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  // 月粒度跨年时「11/1」会重复出现两次，带上年份才分得清是哪一年
+  if (grain === 'month') {
+    if (span && span > 330 * 86400000) return `${d.getFullYear()}/${pad(d.getMonth() + 1)}`;
+    return `${d.getMonth() + 1}/${d.getDate()}`;
+  }
+  if (grain === 'week') return `${d.getMonth() + 1}/${d.getDate()}`;
   // 日粒度有两种数据：单日的高频采样看时刻，
   // 日汇总（静息心率、步数趋势）跨 30 天，刻度必须出日期，否则一串时刻看着像时间倒流
   if (span && span > 36 * 3600 * 1000) return `${d.getMonth() + 1}/${d.getDate()}`;
@@ -1365,7 +1387,11 @@ function renderDetail() {
   $('dSub').textContent = `${STATE.date} · ${gname}${d.range ? ` · ${d.range.from} ~ ${d.range.to}` : ''}`;
 
   let statTxt = '';
-  if (d.metric === 'sleep' && d.grain === 'day' && st.total != null) {
+  if (d.intraday) {
+    // 时段视图的极值指的是「单个 30 分钟桶」，不是日总量，文案要写清楚
+    statTxt = `全天合计 ${valTxt(st.sum, unit)}`;
+    if (st.max != null && st.peak_at) statTxt += ` · 峰值时段 ${fmtHM(st.peak_at)}（${valTxt(st.max, unit)}）`;
+  } else if (d.metric === 'sleep' && d.grain === 'day' && st.total != null) {
     statTxt = `总时长 ${hm(st.total)} · 评分 ${st.score ?? '—'}`;
   } else if (st.count) {
     const bits = [];
@@ -1376,13 +1402,41 @@ function renderDetail() {
   }
   $('dStat').textContent = statTxt;
 
+  /* 说明条：日视图拿不到原始切片时，明确告诉用户下面画的是日汇总趋势 */
+  const note = $('dNote');
+  if (d.intraday_missing) {
+    note.hidden = false;
+    note.textContent = '这一天只同步到日汇总，没有 00:00~24:00 的分时段切片；下方显示的是近 30 天日汇总趋势。拉取最近 30 天的同步后即可看到时段分布。';
+  } else if (d.intraday && (d.stats || {}).active === 0) {
+    note.hidden = false;
+    note.textContent = '这一天有步数总量，但各时段切片都是 0，可能是设备补传了汇总而没有明细。';
+  } else {
+    note.hidden = true;
+    note.textContent = '';
+  }
+
+  /* 步数 / 活动热量只有柱状形态：日视图是 30 分钟时段分布，周月年是按天/按月聚合。
+     给一张折线图反而看不出「几点在动」，形态切换与叠加对比都收起来。 */
+  const barOnly = !!d.intraday || d.metric === 'steps' || d.metric === 'calories';
+  toggleCtl($('dModes'), !barOnly);
+  toggleCtl($('dCompare'), !barOnly);
+
   // 切换粒度后可选叠加项会变（日汇总指标在单日视图里没意义），每次渲染都对齐一遍
   fillCompare();
   renderExtrema(d);
   renderDetailChart(d);
+  renderDayCards(d);
   renderRelated(d);
   renderRef(d);
   renderRaw(d);
+}
+
+/* hideCtl 把控件连同自定义下拉的外壳一起藏掉：
+   原生 <select> 被 CSelect 塞进了 .cs 里，只藏 select 会留下一个空框。 */
+function toggleCtl(el, show) {
+  if (!el) return;
+  const host = el.closest('.cs') || el;
+  host.hidden = !show;
 }
 
 function renderExtrema(d) {
@@ -1410,9 +1464,55 @@ function renderExtrema(d) {
   };
 }
 
+/* 距离：不足 1 公里按米显示，否则「0.00 km」这种写法等于没给信息。
+   数值和单位分开返回，单位用小字排在数字右侧，跟其它三格对齐。 */
+function distNum(m) {
+  if (m == null || !isFinite(m)) return '—';
+  return m >= 1000 ? (m / 1000).toFixed(2) : String(Math.round(m));
+}
+function distUnit(m) {
+  return m >= 1000 ? 'km' : 'm';
+}
+
+/* 当日概览 + 融合数据源：只在步数 / 活动热量的「日」视图出现。
+   周月年粒度下「当日」这个概念不成立，不显示比显示错的好。 */
+function renderDayCards(d) {
+  const box = $('dDay');
+  const ov = d.day_overview;
+  if (!ov) { box.hidden = true; box.innerHTML = ''; return; }
+
+  const unit = d.metric === 'calories' ? 'kcal' : '步';
+  const pct = Math.max(0, Math.min(999, Math.round(ov.pct || 0)));
+  const srcs = d.sources || [];
+  const chips = srcs.map((x) => `<span class="chip ${x.kind || 'other'}"><i></i>${x.name}</span>`).join('');
+
+  box.hidden = false;
+  box.innerHTML = `
+    <div class="panel ddaycard">
+      <h4>当日概览<span class="cap">${STATE.date}</span></h4>
+      <div class="dgrid">
+        <div class="dv"><span class="k">当日步数</span><span class="nb"><b>${num(ov.steps)}</b><i>步</i></span></div>
+        <div class="dv"><span class="k">当日距离</span><span class="nb"><b>${distNum(ov.distance_m)}</b><i>${distUnit(ov.distance_m)}</i></span></div>
+        <div class="dv"><span class="k">活动热量</span><span class="nb"><b>${num(ov.calories)}</b><i>kcal</i></span></div>
+        <div class="dv"><span class="k">${ov.goal_label || '目标完成度'}</span><span class="nb"><b>${pct}</b><i>%</i></span>
+          <div class="dbar2"><i style="width:${Math.min(100, pct)}%"></i></div></div>
+      </div>
+    </div>
+    <div class="panel ddaycard">
+      <h4>融合数据源<span class="cap">${srcs.length ? srcs.length + ' 台设备' : '单一来源'}</span></h4>
+      ${srcs.length
+        ? `<p class="ddnote">图表区数据由以下多数据源经融合计算后得出</p><div class="dsrc">${chips}</div>`
+        : '<p class="ddnote">这一天没有设备合并记录，图表数据来自单一来源。</p>'}
+      ${ov.span ? `<p class="ddinline">${ov.span} 有活动记录 · 同一时段跨设备取最大值，不重复累加</p>` : ''}
+      <p class="ddinline">单位 ${unit}，按 30 分钟时段聚合。</p>
+    </div>`;
+}
+
 function renderRelated(d) {
   const box = $('dRelated');
-  const rel = d.related || [];
+  // 距离 / 热量 / 步数已经在上面的「当日概览」里，这里不再重复一遍
+  const dup = d.intraday ? ['距离', '活动热量', '步数', '总热量'] : [];
+  const rel = (d.related || []).filter((r) => !dup.includes(r.label));
   if (!rel.length) { box.innerHTML = ''; return; }
   box.innerHTML = rel.map((r) => {
     const link = r.metric ? ' link' : '';
@@ -1430,7 +1530,11 @@ function renderRelated(d) {
 function renderRef(d) {
   const box = $('dRef');
   const r = d.ref || {};
-  if (!r.title) { box.innerHTML = ''; return; }
+  // 没有参考区间的指标（步数 / 楼层 / 距离）留一个空面板在网格里很扎眼，
+  // 连面板一起藏掉，右列会自动补满。
+  if (!r.title) { box.hidden = true; box.innerHTML = ''; box.parentElement.classList.add('one'); return; }
+  box.hidden = false;
+  box.parentElement.classList.remove('one');
   box.innerHTML = `<h4>${r.title}</h4>
     <div class="range">${(r.items || []).map((x) => `<div class="rr"><span>${x.label}</span><span>${x.range}</span></div>`).join('')}</div>
     ${r.note ? `<p class="note">${r.note}</p>` : ''}`;
@@ -1484,14 +1588,51 @@ function detailCfg(d) {
   const unit = d.unit || meta.unit;
   const items = (d.items || []).filter((x) => x && x._t != null && isFinite(x.v));
   const isSlDay = d.metric === 'sleep' && d.grain === 'day';
-  const x0 = items.length ? items[0]._t : Date.now();
-  const x1 = items.length ? items[items.length - 1]._t : Date.now();
+  const isIntra = d.intraday === true;
+  const isBar = isIntra || d.metric === 'steps' || d.metric === 'calories';
+  let x0 = items.length ? items[0]._t : Date.now();
+  let x1 = items.length ? items[items.length - 1]._t : Date.now();
+  // 时段视图固定铺满 00:00 ~ 24:00：少一个桶也不该让横轴缩回去
+  if (isIntra && items.length) {
+    x0 = items[0]._t;
+    x1 = x0 + 24 * 3600 * 1000;
+  }
   DETAIL.full = { start: x0, end: x1, span: Math.max(1, x1 - x0), minSpan: Math.max(10 * 60 * 1000, (x1 - x0) / 24) };
 
+  let xAfterTicks = null;
   const xTicks = {
     color: CSS('--mut'), maxRotation: 0, autoSkipPadding: 20, maxTicksLimit: 7,
     callback: (v) => fmtStamp(v, d.grain, x1 - x0),
   };
+  if (isIntra) {
+    // 只要 00:00 / 06:00 / 12:00 / 18:00 / 24:00 五个刻度，
+    // 自动抽稀会给出 03:30、11:00 这类对不上整点的位置。
+    const base = x0;
+    xTicks.maxTicksLimit = undefined;
+    xTicks.autoSkip = false;
+    xTicks.callback = (v) => `${pad(Math.round((v - base) / 3600000))}:00`;
+    // afterBuildTicks 挂在 scale 上，不是 ticks 上；放错位置会被静默忽略，
+    // 刻度又会退回自动抽稀出的 03:00 / 08:00 这种位置。
+    xAfterTicks = (ax) => {
+      ax.ticks = [0, 6, 12, 18, 24].map((h) => ({ value: base + h * 3600 * 1000 }));
+    };
+  } else if ((d.grain === 'week' || d.grain === 'month' || d.grain === 'year') && items.length > 1) {
+    /* 周 / 月 / 年都是线性毫秒轴，自动刻度按毫秒平分，会落到「7/26 01:20」
+       这种跟日期毫无关系的位置。这里直接拿数据点当刻度：周点落在整周、
+       月点落在月初、年点落在年初，横轴才对得上「这是哪一周、哪一月」。 */
+    const k = Math.max(1, Math.ceil(items.length / 5));
+    const pick = [];
+    for (let i = 0; i < items.length; i += k) pick.push(items[i]._t);
+    const last = items[items.length - 1]._t;
+    if (pick[pick.length - 1] !== last) {
+      // 末点离前一个刻度不足半个步长就并进去，免得右端两根刻度挤在一起
+      if (pick.length > 1 && last - pick[pick.length - 1] < (pick[1] - pick[0]) * 0.5) pick.pop();
+      pick.push(last);
+    }
+    xTicks.maxTicksLimit = undefined;
+    xTicks.autoSkip = false;
+    xAfterTicks = (ax) => { ax.ticks = pick.map((v) => ({ value: v })); };
+  }
   const yBase = {
     grid: { color: CSS('--bd2'), drawTicks: false }, border: { display: false },
     ticks: { color: CSS('--mut'), maxTicksLimit: 5, padding: 6 },
@@ -1500,7 +1641,21 @@ function detailCfg(d) {
   const datasets = [];
   let type = 'line';
 
-  if (DETAIL.mode === 'range' && !isSlDay) {
+  if (isBar) {
+    /* 小米绿竖向圆角柱：时段分布与按天/按月聚合都用它。
+       data 显式写成 {x,y}，配合线性横轴才能让柱子落在正确的时刻上。 */
+    type = 'bar';
+    datasets.push({
+      label: meta.label,
+      data: items.map((x) => ({ x: x._t, y: x.v })),
+      backgroundColor: hexA(meta.color, .82),
+      hoverBackgroundColor: meta.color,
+      borderRadius: 4, borderSkipped: false,
+      maxBarThickness: isIntra ? 15 : 30,
+      barPercentage: .92, categoryPercentage: .98,
+      parsing: false, normalized: true,
+    });
+  } else if (DETAIL.mode === 'range' && !isSlDay) {
     type = 'bar';
     // 一个桶里只有一条采样时 lo==hi，柱高是 0，整块图会空着；
     // 给个最小可见高度，让人看得见"有数据"。
@@ -1555,7 +1710,10 @@ function detailCfg(d) {
   }
 
   const scales = {
-    x: { type: 'linear', min: x0, max: x1, grid: { display: false }, border: { display: false }, ticks: xTicks },
+    x: {
+      type: 'linear', min: x0, max: x1, grid: { display: false }, border: { display: false }, ticks: xTicks,
+      ...(xAfterTicks ? { afterBuildTicks: xAfterTicks } : {}),
+    },
     y: yBase,
   };
 
@@ -1601,7 +1759,18 @@ function detailCfg(d) {
     const v = c.parsed.y;
     if (isSlDay) return ` ${SL_LABEL[Math.round(v)] || '—'}`;
     const u = ds.yAxisID === 'y1' ? (d.compare ? d.compare.unit : '') : unit;
+    if (isBar) return ` ${valTxt(v, u)}`;
     return ` ${ds.label || meta.label}：${valTxt(v, u)}`;
+  };
+
+  /* 时段柱悬停要报「19:15 - 19:30」这种区间，而不是一个孤零零的时刻 */
+  const tipTitle = (c) => {
+    if (!c.length) return '';
+    if (isIntra) {
+      const it = items[c[0].dataIndex];
+      if (it && it.from != null && it.to != null) return `${fmtHM(it.from)} - ${fmtHM(it.to)}`;
+    }
+    return fmtStamp(c[0].parsed.x, d.grain, x1 - x0);
   };
 
   return {
@@ -1615,7 +1784,7 @@ function detailCfg(d) {
         legend: { display: false },
         tooltip: {
           callbacks: {
-            title: (c) => (c.length ? fmtStamp(c[0].parsed.x, d.grain, x1 - x0) : ''),
+            title: tipTitle,
             label: labelOf,
           },
         },
@@ -1661,12 +1830,14 @@ function renderDetailChart(d) {
   }
 
   const meta = detailMeta(d.metric);
-  const bits = [`<span><i style="background:${meta.color}"></i>${meta.label}${DETAIL.mode === 'range' ? '（区间）' : ''}</span>`];
+  const barCls = d.intraday ? '每根柱 = 30 分钟时段步数' : (d.metric === 'steps' || d.metric === 'calories' ? '每根柱 = 当日 / 当月合计' : '');
+  const bits = [`<span><i style="background:${meta.color}"></i>${meta.label}${DETAIL.mode === 'range' && !barCls ? '（区间）' : ''}</span>`];
   if (d.compare && (d.compare.items || []).length) {
     const cm = detailMeta(d.compare.metric);
     bits.push(`<span><i style="background:${cm.color}"></i>${d.compare.label}</span>`);
   }
-  if (DETAIL.mode === 'range') bits.push('<span style="color:var(--mut)">每根柱 = 该时间段的 Min ~ Max</span>');
+  if (barCls) bits.push(`<span style="color:var(--mut)">${barCls}</span>`);
+  else if (DETAIL.mode === 'range') bits.push('<span style="color:var(--mut)">每根柱 = 该时间段的 Min ~ Max</span>');
   $('dLegend').innerHTML = bits.join('');
 }
 
@@ -1805,6 +1976,10 @@ function openDetail(metric) {
   $('dStat').textContent = '';
   $('dExtrema').innerHTML = '';
   $('dRelated').innerHTML = '';
+  $('dDay').hidden = true;
+  $('dDay').innerHTML = '';
+  $('dNote').hidden = true;
+  $('dNote').textContent = '';
   $('dRef').innerHTML = '';
   $('dRawWrap').hidden = true;
   $('dRawFilter').hidden = true;
@@ -1865,6 +2040,18 @@ function bindDetailUI() {
     if (e.key !== 'Escape') return;
     if (!$('loginFold').hidden || !$('setFold').hidden || CAL.open) return;
     if (DETAIL.open) closeDetail();
+  });
+
+  /* 目标环下钻：与指标卡同一套事件委托 */
+  const rings = $('rings');
+  rings.addEventListener('click', (e) => {
+    const r = e.target.closest('.ring[data-metric]');
+    if (r) openDetail(r.dataset.metric);
+  });
+  rings.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const r = e.target.closest('.ring[data-metric]');
+    if (r) { e.preventDefault(); openDetail(r.dataset.metric); }
   });
 
   /* 卡片下钻：事件委托，键盘 Enter/Space 同效 */

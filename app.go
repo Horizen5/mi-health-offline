@@ -119,7 +119,16 @@ func NewApp() *App {
 	mig := pathx.Migrate(a.log)
 	a.migrated = mig
 
-	// 2) 数据层必须在窗口加载页面之前就绪：Wails 的 OnStartup 与前端首个请求存在竞争，
+	// 2) 上次同步落盘的时段切片先补进库：那份 JSON 只覆盖最近一次同步窗口，
+	//    攒进 step_slices 之后，日视图的 00:00~24:00 分布不会随下次同步消失。
+	//    必须在打开只读连接之前做完，否则写入会被 query_only 挡住。
+	if n, err := dash.IngestSlices(mifit.DataDir(), mifit.DBPath()); err != nil {
+		a.log("warn", "写入步数时段切片失败：%v", err)
+	} else if n > 0 {
+		a.log("info", "已写入 %d 条步数 / 热量时段切片", n)
+	}
+
+	// 3) 数据层必须在窗口加载页面之前就绪：Wails 的 OnStartup 与前端首个请求存在竞争，
 	// 放到构造函数里同步打开，避免看板首个 /api/health 打到空指针。
 	a.ensureStore()
 	return a

@@ -93,6 +93,8 @@ export namespace main {
 	    ok: boolean;
 	    err: string;
 	    days: number;
+	    increment: boolean;
+	    truncated: string[];
 	    started_at: string;
 	    last_sync: string;
 	
@@ -108,6 +110,8 @@ export namespace main {
 	        this.ok = source["ok"];
 	        this.err = source["err"];
 	        this.days = source["days"];
+	        this.increment = source["increment"];
+	        this.truncated = source["truncated"];
 	        this.started_at = source["started_at"];
 	        this.last_sync = source["last_sync"];
 	    }
@@ -184,9 +188,11 @@ export namespace mifit {
 	    region: string;
 	    synced_at: string;
 	    window: SyncWindow;
+	    incremental: boolean;
 	    counts: Record<string, number>;
 	    files: FileInfo[];
 	    errors: string[];
+	    truncated: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new Manifest(source);
@@ -200,9 +206,11 @@ export namespace mifit {
 	        this.region = source["region"];
 	        this.synced_at = source["synced_at"];
 	        this.window = this.convertValues(source["window"], SyncWindow);
+	        this.incremental = source["incremental"];
 	        this.counts = source["counts"];
 	        this.files = this.convertValues(source["files"], FileInfo);
 	        this.errors = source["errors"];
+	        this.truncated = source["truncated"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -230,9 +238,11 @@ export namespace mifit {
 	    finished_at: string;
 	    elapsed_ms: number;
 	    window: SyncWindow;
+	    incremental: boolean;
 	    counts: Record<string, number>;
 	    files: FileInfo[];
 	    errors: string[];
+	    truncated: string[];
 	    data_dir: string;
 	
 	    static createFrom(source: any = {}) {
@@ -247,9 +257,11 @@ export namespace mifit {
 	        this.finished_at = source["finished_at"];
 	        this.elapsed_ms = source["elapsed_ms"];
 	        this.window = this.convertValues(source["window"], SyncWindow);
+	        this.incremental = source["incremental"];
 	        this.counts = source["counts"];
 	        this.files = this.convertValues(source["files"], FileInfo);
 	        this.errors = source["errors"];
+	        this.truncated = source["truncated"];
 	        this.data_dir = source["data_dir"];
 	    }
 	

@@ -4,9 +4,9 @@ package mifit
 // 协议约定：密钥为 base64 解码后的 signedNonce，实际使用前先丢弃 1024 字节密钥流。
 
 type rc4State struct {
-	s   [256]byte
-	i   byte
-	j   byte
+	s [256]byte
+	i byte
+	j byte
 }
 
 func newRC4(key []byte) *rc4State {

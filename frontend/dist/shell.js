@@ -288,8 +288,8 @@
 
   function getDays() {
     const on = document.querySelector('#lgDays button.on');
-    const v = on ? Number(on.dataset.v) : 30;
-    return Number.isFinite(v) ? v : 30;
+    const v = on ? Number(on.dataset.v) : 0;   // 0 = 增量同步（默认）
+    return Number.isFinite(v) ? v : 0;
   }
 
   function setDays(v) {
@@ -335,6 +335,22 @@
     }, 1000);
   }
 
+  /* 看板刷新：data-updated 事件和轮询结束会几乎同时到达，
+     合并成一次 300ms 防抖，避免同一批图表接口被连请求两遍。 */
+  let dashRefreshTimer = 0;
+  function scheduleDashRefresh() {
+    if (dashRefreshTimer) clearTimeout(dashRefreshTimer);
+    dashRefreshTimer = setTimeout(async () => {
+      dashRefreshTimer = 0;
+      const dash = window.__dash;
+      if (!dash) return;
+      try {
+        if (dash.refreshAll) await dash.refreshAll();
+        else if (dash.reload) await dash.reload();
+      } catch (e) { /* 刷新失败不影响同步结果 */ }
+    }, 300);
+  }
+
   /* 后台进度：弹窗关掉以后，左下角胶囊继续显示「正在后台同步 xx%」。 */
   function watchSync(seed) {
     syncing = true;
@@ -372,6 +388,10 @@
     if (s && s.err) {
       setState('同步失败：' + s.err, 'err');
       logLine('同步失败：' + s.err);
+    } else if (s && s.truncated && s.truncated.length) {
+      const who = s.truncated.join('、');
+      setState(`同步完成，但${who}触发翻页上限，最新一段可能没拉全`, 'err');
+      logLine(`警告：${who} 触发单次请求翻页上限，本轮数据不完整`);
     } else {
       logLine('后台同步完成，正在刷新看板');
     }
@@ -385,8 +405,7 @@
       }
     }
     const dash = window.__dash;
-    if (dash && dash.refreshAll) await dash.refreshAll();
-    else if (dash && dash.reload) await dash.reload();
+    if (dash && (dash.refreshAll || dash.reload)) scheduleDashRefresh();
     justSynced = true;
     renderBar();
   }
@@ -398,7 +417,7 @@
     const btn = $('lgSync');
     if (btn) btn.disabled = true;
     setState('正在启动同步…', 'ok');
-    logLine(`开始同步（${days > 0 ? days + ' 天' : '全部'}）`);
+    logLine(days > 0 ? `开始同步（最近 ${days} 天）` : '开始增量同步（本地最新数据之后的新记录）');
     try {
       const seed = await app.StartSyncAsync(days);
       watchSync(seed);
@@ -481,9 +500,7 @@
       window.runtime.EventsOn('app:log', (e) => {
         if (e && e.text) logLine(e.text);
       });
-      window.runtime.EventsOn('app:data-updated', () => {
-        if (window.__dash && window.__dash.reload) window.__dash.reload();
-      });
+      window.runtime.EventsOn('app:data-updated', () => scheduleDashRefresh());
       window.runtime.EventsOn('app:sync-progress', (s) => {
         if (!s) return;
         syncing = !!s.running;

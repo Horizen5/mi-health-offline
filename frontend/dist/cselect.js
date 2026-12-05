@@ -174,7 +174,7 @@
     cs.open = () => open(cs);
     cs.close = () => close(cs);
     cs.refresh = () => { cs.dirty = true; syncLabel(cs); };
-    syncLabel(cs);           // 菜单首次展开时才真正生成，900 个日期不会拖慢首屏
+    syncLabel(cs);           // 菜单首次展开时才真正生成，上千个日期也不会拖慢首屏
     all.add(cs);
     return cs;
   }

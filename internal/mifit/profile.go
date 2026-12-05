@@ -55,7 +55,9 @@ func HasCachedAvatar() bool {
 }
 
 // usersCardResp 是接口的真实结构：
-//   {"result":"ok","code":0,"data":{"list":[{miliaoNick,miliaoIcon,aliasNick,userId}]}}
+//
+//	{"result":"ok","code":0,"data":{"list":[{miliaoNick,miliaoIcon,aliasNick,userId}]}}
+//
 // 同名字段在不同账号下可能缺省，因此先按结构解，再退回递归找键。
 type usersCardResp struct {
 	Code   int    `json:"code"`

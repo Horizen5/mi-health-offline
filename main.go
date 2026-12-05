@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -13,7 +14,7 @@ import (
 )
 
 // appVersion 与 wails.json 的 productVersion 保持一致
-const appVersion = "1.4.0"
+const appVersion = "1.5.0"
 
 //go:embed all:frontend/dist
 var assets embed.FS
@@ -30,6 +31,16 @@ func main() {
 				next = os.Args[i+2]
 			}
 			runServe(next)
+			return
+		case "--sync":
+			// --sync [天数]：无窗口同步，缺省为增量
+			days := 0
+			if i+2 < len(os.Args) {
+				if n, err := strconv.Atoi(os.Args[i+2]); err == nil {
+					days = n
+				}
+			}
+			runHeadlessSync(days)
 			return
 		}
 	}

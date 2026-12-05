@@ -77,7 +77,10 @@ func (s *Store) Health() map[string]any {
 func (s *Store) Overview(date string) map[string]any {
 	d := s.PickDate(date)
 	t0, t1 := dayStartMs(d), dayEndMs(d)
-	db := s.conn()
+	// 睡眠单独先取：它自己借连接，不能嵌套在外层租约里（会跟 Reload 抢锁）
+	sleepLast := s.SleepNight(d)
+	db, release := s.lease()
+	defer release()
 
 	var (
 		steps, restHR, avgHR, maxHR, minHR    sql.NullInt64
@@ -176,13 +179,17 @@ func (s *Store) Overview(date string) map[string]any {
 	if spo2Min.Valid {
 		out["spo2_min"] = int64(math.Round(spo2Min.Float64))
 	}
-	out["sleep_last"] = s.SleepNight(d)
+	out["sleep_last"] = sleepLast
 	return out
 }
 
 // SleepNight 组装某一「醒来日」的睡眠对象（时长=分钟，时间戳=秒）。
 func (s *Store) SleepNight(d string) map[string]any {
-	db := s.conn()
+	db, release := s.lease()
+	defer release()
+	if db == nil {
+		return nil
+	}
 	var (
 		minStart, maxEnd, deep, light, rem, awake sql.NullFloat64
 		n                                         int64
@@ -280,7 +287,9 @@ func (s *Store) SeriesSteps(date string, days int) map[string]any {
 	if days > 400 {
 		days = 400
 	}
-	rows, err := s.conn().Query(`SELECT date, steps, COALESCE(calories,0), COALESCE(active_calories,0),
+	db, release := s.lease()
+	defer release()
+	rows, err := db.Query(`SELECT date, steps, COALESCE(calories,0), COALESCE(active_calories,0),
 		COALESCE(distance_m,0), COALESCE(floors,0) FROM daily_summary
 		WHERE date <= ? ORDER BY date DESC LIMIT ?`, d, days)
 	items := []map[string]any{}
@@ -356,7 +365,9 @@ func (s *Store) SeriesVital(date, metric string, hours float64) map[string]any {
 		GROUP BY bt ORDER BY bt`
 	items := []map[string]any{}
 	sumN := int64(0)
-	if rows, err := s.conn().Query(q, b, b, metric, start, end); err == nil {
+	db, release := s.lease()
+	defer release()
+	if rows, err := db.Query(q, b, b, metric, start, end); err == nil {
 		for rows.Next() {
 			var bt int64
 			var avgV float64
@@ -394,7 +405,9 @@ func (s *Store) SeriesSleep(date string, n int) map[string]any {
 		n = 60
 	}
 	dates := []string{}
-	if rows, err := s.conn().Query(`SELECT DISTINCT date FROM sleep_stages
+	db, release := s.lease()
+	defer release()
+	if rows, err := db.Query(`SELECT DISTINCT date FROM sleep_stages
 		WHERE date >= ? AND date <= ? ORDER BY date DESC LIMIT ?`, minValidDate, d, n); err == nil {
 		for rows.Next() {
 			var x string
@@ -421,7 +434,9 @@ func (s *Store) DailyGoals(date string) map[string]any {
 	d := s.PickDate(date)
 	var steps sql.NullInt64
 	var cal, dist, floors sql.NullFloat64
-	_ = s.conn().QueryRow(`SELECT steps, COALESCE(calories,0), COALESCE(distance_m,0),
+	db, release := s.lease()
+	defer release()
+	_ = db.QueryRow(`SELECT steps, COALESCE(calories,0), COALESCE(distance_m,0),
 		COALESCE(floors,0) FROM daily_summary WHERE date=?`, d).
 		Scan(&steps, &cal, &dist, &floors)
 
@@ -464,7 +479,9 @@ func (s *Store) SportRecords(date string, days int, sportType string) map[string
 	q += " ORDER BY start_ms DESC LIMIT 500"
 
 	items := []map[string]any{}
-	if rows, err := s.conn().Query(q, args...); err == nil {
+	db, release := s.lease()
+	defer release()
+	if rows, err := db.Query(q, args...); err == nil {
 		for rows.Next() {
 			var key string
 			var category sql.NullString
@@ -529,7 +546,9 @@ func (s *Store) SportRecords(date string, days int, sportType string) map[string
 // SportTypes 对应 GET /api/sport_types。
 func (s *Store) SportTypes() map[string]any {
 	types := []map[string]any{}
-	if rows, err := s.conn().Query(`SELECT sport_key, COUNT(*) n FROM workout_records
+	db, release := s.lease()
+	defer release()
+	if rows, err := db.Query(`SELECT sport_key, COUNT(*) n FROM workout_records
 		GROUP BY 1 ORDER BY n DESC`); err == nil {
 		for rows.Next() {
 			var k string

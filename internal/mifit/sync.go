@@ -155,6 +155,15 @@ func parseValue(item vmap) vmap {
 
 // ---------------- 云端拉取 ----------------
 
+// SliceDays 单个请求覆盖的最大天数。
+// 小米云端单数据域最多翻 200 页，心率一天约 1400 条，跨度过大就会在
+// 第 200 页被静默截断（而且截掉的是最新的那一段）。按 15 天切片请求，
+// 单片的记录量远低于上限。
+const SliceDays = 15
+
+// maxPages 单片翻页上限，与云端约定一致。
+const maxPages = 200
+
 type fitnessReq struct {
 	StartTime int64  `json:"start_time"`
 	EndTime   int64  `json:"end_time"`
@@ -181,21 +190,75 @@ type sportsResp struct {
 	NextKey      string           `json:"next_key"`
 }
 
-// FetchFitnessKey 拉取指定 key 在时间窗口内的全部记录（自动翻页）。
+// FetchResult 一次拉取的统计，用来区分「拉全了」和「撞上翻页上限」。
+type FetchResult struct {
+	Items     []vmap `json:"items"`
+	Pages     int    `json:"pages"`
+	Truncated bool   `json:"truncated"`
+	Slices    int    `json:"slices"`
+}
+
+// PageFunc 每翻一页回调一次，用于把真实翻页进度打到折叠日志里。
+type PageFunc func(slice, page, gotTotal int)
+
+// FetchFitnessKey 拉取指定 key 在时间窗口内的全部记录（单一窗口，自动翻页）。
+// 保留给自检和小窗口探测用；正式同步走 FetchFitnessSliced。
 func (s *Session) FetchFitnessKey(key string, start, end int64, onPage func(page, got int)) ([]vmap, error) {
+	res, err := s.fetchFitnessWindow(key, start, end, onPage)
+	return res.Items, err
+}
+
+// FetchFitnessSliced 把窗口切成 SliceDays 天一片，逐片拉取后合并，
+// 从根上避开单次请求的 200 页上限；任一片撞上限都会置 Truncated。
+func (s *Session) FetchFitnessSliced(key string, start, end int64, onPage PageFunc) (FetchResult, error) {
+	var out FetchResult
+	if start <= 0 || end <= 0 || end < start {
+		return out, fmt.Errorf("%s 时间窗口非法: %d ~ %d", key, start, end)
+	}
+	sliceSec := int64(SliceDays * 86400)
+	var all []vmap
+	for cs := start; cs <= end; cs += sliceSec {
+		ce := cs + sliceSec - 1
+		if ce > end {
+			ce = end
+		}
+		out.Slices++
+		pageHook := func(page, got int) {
+			if onPage != nil {
+				onPage(out.Slices, page, len(all)+got)
+			}
+		}
+		res, err := s.fetchFitnessWindow(key, cs, ce, pageHook)
+		if err != nil {
+			return out, err
+		}
+		out.Pages += res.Pages
+		if res.Truncated {
+			out.Truncated = true
+		}
+		all = append(all, res.Items...)
+	}
+	out.Items = all
+	return out, nil
+}
+
+// fetchFitnessWindow 单一时间窗口的翻页实现。
+func (s *Session) fetchFitnessWindow(key string, start, end int64, onPage func(page, got int)) (FetchResult, error) {
 	var (
+		res     FetchResult
 		all     []vmap
 		nextKey string
 		seen    = map[string]bool{}
 	)
-	for page := 1; page <= 200; page++ {
+	for page := 1; page <= maxPages; page++ {
+		res.Pages = page
 		raw, err := s.Post(apiFitnessBy, fitnessReq{StartTime: start, EndTime: end, Key: key, NextKey: nextKey}, nil)
 		if err != nil {
-			return all, err
+			return res, err
 		}
 		var r fitnessResp
 		if err := json.Unmarshal(raw, &r); err != nil {
-			return all, fmt.Errorf("解析 %s 响应失败: %w", key, err)
+			return res, fmt.Errorf("解析 %s 响应失败: %w", key, err)
 		}
 		for _, it := range r.DataList {
 			all = append(all, vmap(it))
@@ -204,12 +267,19 @@ func (s *Session) FetchFitnessKey(key string, start, end int64, onPage func(page
 			onPage(page, len(all))
 		}
 		if !r.HasMore || r.NextKey == "" || seen[r.NextKey] {
-			break
+			res.Truncated = false
+			res.Items = all
+			return res, nil
 		}
 		seen[r.NextKey] = true
 		nextKey = r.NextKey
+		if page == maxPages {
+			// 翻到上限还有下一页：这一片没拉完，必须显式标记，不能当成功。
+			res.Truncated = true
+		}
 	}
-	return all, nil
+	res.Items = all
+	return res, nil
 }
 
 // FetchSportRecords 拉取运动记录汇总。
@@ -219,7 +289,7 @@ func (s *Session) FetchSportRecords(start, end int64, onPage func(page, got int)
 		nextKey string
 		seen    = map[string]bool{}
 	)
-	for page := 1; page <= 200; page++ {
+	for page := 1; page <= maxPages; page++ {
 		raw, err := s.Post(apiSportBy, sportsReq{StartTime: start, EndTime: end, Limit: 50, NextKey: nextKey}, nil)
 		if err != nil {
 			return all, err
@@ -246,69 +316,137 @@ func (s *Session) FetchSportRecords(start, end int64, onPage func(page, got int)
 // ---------------- 清洗 / 归一化 ----------------
 
 type dailyRow struct {
-	Date      string  `json:"date"`
-	Steps     int     `json:"steps"`
-	DistanceM float64 `json:"distance_m"`
-	ActiveKcal float64 `json:"active_kcal"`
-	TimeZone  string  `json:"timezone"`
-	LastSync  string  `json:"last_record_at"`
+	Date       string   `json:"date"`
+	Steps      int      `json:"steps"`
+	DistanceM  float64  `json:"distance_m"`
+	ActiveKcal float64  `json:"active_kcal"`
+	TimeZone   string   `json:"timezone"`
+	LastSync   string   `json:"last_record_at"`
+	SIDs       []string `json:"source_sids"`
+}
+
+// stepBucketSec 步数/热量的合并时间桶。
+// 小米官方日汇总就是按 30 分钟桶「跨设备取最大」再相加：用同一规则重算
+// 11-06/11-07 两天，与官方值 2098 / 2289 分毫不差，而直接两条 sid 相加会
+// 得到 3652 / 4330。手机和手环记的是同一段路，不能相加。
+const stepBucketSec = 1800
+
+// bucketMax 把切片按时间桶归并，每个桶取跨设备的最大值累加。
+func bucketMax(items []vmap, field string, dayOf func(int64, int) string) (map[string]float64, map[string]map[string]bool, map[string]string) {
+	type key struct {
+		day    string
+		bucket int64
+	}
+	acc := map[key]map[string]float64{} // bucket -> sid -> value
+	total := map[string]float64{}
+	sids := map[string]map[string]bool{}
+	last := map[string]string{}
+	maxTS := map[string]int64{}
+	for _, item := range items {
+		ts, off := recordTime(item)
+		if ts == 0 {
+			continue
+		}
+		p := parseValue(item)
+		f, ok := p.num(field)
+		if !ok {
+			continue
+		}
+		day := dayOf(ts, off)
+		sid := item.str("sid")
+		if sid == "" {
+			sid = "default"
+		}
+		k := key{day, (ts / stepBucketSec) * stepBucketSec}
+		if acc[k] == nil {
+			acc[k] = map[string]float64{}
+		}
+		acc[k][sid] += f
+		if sids[day] == nil {
+			sids[day] = map[string]bool{}
+		}
+		sids[day][sid] = true
+		if last[day] == "" || ts > maxTS[day] {
+			last[day] = fmtTS(ts, off)
+			maxTS[day] = ts
+		}
+	}
+	for k, perSID := range acc {
+		max := 0.0
+		for _, v := range perSID {
+			if v > max {
+				max = v
+			}
+		}
+		total[k.day] += max
+	}
+	return total, sids, last
 }
 
 // NormalizeDaily 把 steps / calories 两类原始记录合并成按日汇总。
+// 多设备（手机 + 手环）不求和：同一 30 分钟桶内取最大值，再按桶累加，
+// 与小米官方日汇总口径一致。
 func NormalizeDaily(steps, calories []vmap) []dailyRow {
+	stepTotals, sids, lastSync := bucketMax(steps, "steps", dateTS)
+	distTotals, _, _ := bucketMax(steps, "distance", dateTS)
+	calTotals, calSIDs, calLast := bucketMax(calories, "calories", dateTS)
+
 	rows := map[string]*dailyRow{}
-	get := func(date, tz string) *dailyRow {
-		r, ok := rows[date]
-		if !ok {
-			r = &dailyRow{Date: date, TimeZone: tz}
-			rows[date] = r
+	get := func(date string) *dailyRow {
+		if r, ok := rows[date]; ok {
+			return r
 		}
+		r := &dailyRow{Date: date, TimeZone: "UTC"}
+		rows[date] = r
 		return r
 	}
-
-	for _, item := range steps {
-		ts, off := recordTime(item)
-		if ts == 0 {
-			continue
-		}
-		p := parseValue(item)
-		r := get(dateTS(ts, off), item.str("zone_name"))
-		r.Steps += p.int0("steps")
-		if f, ok := p.num("distance"); ok {
-			r.DistanceM += f
-		}
-		r.LastSync = fmtTS(ts, off)
+	for date, v := range stepTotals {
+		r := get(date)
+		r.Steps = int(v + 0.5)
+		r.DistanceM = distTotals[date]
+		r.TimeZone = "Asia/Shanghai"
+		r.LastSync = lastSync[date]
 	}
-
-	cal := map[string]float64{}
-	for _, item := range calories {
-		ts, off := recordTime(item)
-		if ts == 0 {
-			continue
-		}
-		p := parseValue(item)
-		date := dateTS(ts, off)
-		if f, ok := p.num("calories"); ok {
-			cal[date] += f
-		}
-		r := get(date, item.str("zone_name"))
+	for date, v := range calTotals {
+		r := get(date)
+		r.ActiveKcal = v
 		if r.LastSync == "" {
-			r.LastSync = fmtTS(ts, off)
+			r.LastSync = calLast[date]
 		}
 	}
-	for date, total := range cal {
-		get(date, "").ActiveKcal = total
+	for date, set := range sids {
+		r := get(date)
+		for sid := range set {
+			r.SIDs = append(r.SIDs, sid)
+		}
+		sort.Strings(r.SIDs)
+	}
+	for date, set := range calSIDs {
+		r := get(date)
+		have := map[string]bool{}
+		for _, s := range r.SIDs {
+			have[s] = true
+		}
+		for sid := range set {
+			if !have[sid] {
+				r.SIDs = append(r.SIDs, sid)
+			}
+		}
+		sort.Strings(r.SIDs)
 	}
 
 	out := make([]dailyRow, 0, len(rows))
 	for _, r := range rows {
-		if r.TimeZone == "" {
-			r.TimeZone = "UTC"
-		}
 		out = append(out, *r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Date < out[j].Date })
 	return out
+}
+
+type sleepSeg struct {
+	StartTS int64  `json:"start_ts"`
+	EndTS   int64  `json:"end_ts"`
+	Stage   string `json:"stage"`
 }
 
 type sleepRow struct {
@@ -321,14 +459,29 @@ type sleepRow struct {
 	AsleepMin   int            `json:"asleep_min"`
 	AwakeMin    int            `json:"awake_min"`
 	Stages      map[string]int `json:"stages"`
+	Segments    []sleepSeg     `json:"segments"`
+	StagedMin   int            `json:"staged_min"`
 	Score       int            `json:"score"`
 	IsNap       bool           `json:"is_nap"`
+	Container   bool           `json:"container"`
+	SID         string         `json:"sid"`
 	TimeZone    string         `json:"timezone"`
 }
 
-var sleepStageName = map[int]string{1: "deep", 2: "light", 3: "light", 4: "awake", 5: "rem"}
+// 分期状态码与小米字段的对应关系是拿真实 payload 交叉验证出来的：
+//
+//	state=2 的分钟数与 sleep_deep_duration 完全相等，3 对 sleep_light_duration，
+//	5 对 sleep_awake_duration，4 是剩下的 REM。
+//
+// 旧映射（1=deep,2=light,3=light,4=awake,5=rem）把深睡并进浅睡、REM 记成清醒，
+// 落库后 deep 恒为 0、awake 虚高，这里必须按官方编码改回来。
+// state=6 是「整段容器」，不含真实分期，单独走 Container 标记。
+var sleepStageName = map[int]string{2: "deep", 3: "light", 4: "rem", 5: "awake"}
 
-// NormalizeSleep 归一化睡眠记录（含分期时长）。
+const sleepContainerState = 6
+
+// NormalizeSleep 归一化睡眠记录（含分期时长与逐段明细）。
+// 午睡（is_nap）与「整段容器」记录在这里就标记出来，交给 PickBestSleep 决定去留。
 func NormalizeSleep(records []vmap) []sleepRow {
 	out := make([]sleepRow, 0, len(records))
 	for _, item := range records {
@@ -352,18 +505,28 @@ func NormalizeSleep(records []vmap) []sleepRow {
 			asleepMin = 0
 		}
 		stages := map[string]int{"deep": 0, "light": 0, "rem": 0, "awake": 0}
-		for _, seg := range p.items("items") {
+		segs := make([]sleepSeg, 0, 8)
+		stagedMin := 0
+		containerOnly := true
+		states := p.items("items")
+		for _, seg := range states {
 			segStart := secOf(int64(seg.int0("start_time")))
 			segEnd := secOf(int64(seg.int0("end_time")))
 			mins := int((segEnd - segStart) / 60)
 			if mins <= 0 {
 				continue
 			}
-			name := sleepStageName[seg.int0("state")]
-			if name == "" {
-				name = "light"
+			code := seg.int0("state")
+			if code != sleepContainerState {
+				containerOnly = false
+			}
+			name, ok := sleepStageName[code]
+			if !ok {
+				continue // state=6 容器段与未知码一概不计入分期
 			}
 			stages[name] += mins
+			stagedMin += mins
+			segs = append(segs, sleepSeg{StartTS: segStart, EndTS: segEnd, Stage: name})
 		}
 		out = append(out, sleepRow{
 			Date:        dateTS(endTS, off),
@@ -375,13 +538,71 @@ func NormalizeSleep(records []vmap) []sleepRow {
 			AsleepMin:   asleepMin,
 			AwakeMin:    awakeMin,
 			Stages:      stages,
+			Segments:    segs,
+			StagedMin:   stagedMin,
 			Score:       p.int0("score", "sleep_score"),
 			IsNap:       p.int0("is_nap") == 1,
+			Container:   len(states) > 0 && containerOnly,
+			SID:         item.str("sid"),
 			TimeZone:    item.str("zone_name"),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].EndTS < out[j].EndTS })
 	return out
+}
+
+// PickBestSleep 每个「醒来日」只留一条会话。
+// 同一晚手机和手环各报一条：手机有 2/3/4/5 精细分期，手环只有 state=6 整段。
+// 旧实现按结束时间顺序覆盖 daily_summary，谁后醒谁赢，于是深睡/评分经常被
+// 手环那条清零。现在按「有效分期时长最长」挑，精细分期永远优先；
+// 只有某晚压根没有分期记录时，才退化成一条 unclassified 整段块，保证时间轴不空。
+func PickBestSleep(rows []sleepRow) []sleepRow {
+	byDate := map[string]sleepRow{}
+	order := []string{}
+	for _, r := range rows {
+		if r.IsNap || badSleep(r) {
+			continue
+		}
+		cur, ok := byDate[r.Date]
+		if !ok {
+			byDate[r.Date] = r
+			order = append(order, r.Date)
+			continue
+		}
+		if better(r, cur) {
+			byDate[r.Date] = r
+		}
+	}
+	// 没有任何分期记录的日期，用容器记录补一块 unclassified
+	for _, r := range rows {
+		if r.IsNap || badSleep(r) {
+			continue
+		}
+		if cur, ok := byDate[r.Date]; ok && cur.StagedMin > 0 {
+			continue
+		}
+		if _, ok := byDate[r.Date]; !ok {
+			byDate[r.Date] = r
+			order = append(order, r.Date)
+		}
+	}
+	out := make([]sleepRow, 0, len(order))
+	for _, d := range order {
+		out = append(out, byDate[d])
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Date < out[j].Date })
+	return out
+}
+
+func badSleep(r sleepRow) bool {
+	return r.Date == "" || r.StartTS <= 0 || r.EndTS <= r.StartTS
+}
+
+func better(a, b sleepRow) bool {
+	if a.StagedMin != b.StagedMin {
+		return a.StagedMin > b.StagedMin
+	}
+	return a.EndTS > b.EndTS
 }
 
 type hrRow struct {
@@ -445,10 +666,10 @@ func NormalizeSpo2(records []vmap) []spo2Row {
 }
 
 type stressRow struct {
-	TS     int64  `json:"ts"`
-	Time   string `json:"time"`
-	Score  int    `json:"stress"`
-	Level  string `json:"level"`
+	TS    int64  `json:"ts"`
+	Time  string `json:"time"`
+	Score int    `json:"stress"`
+	Level string `json:"level"`
 }
 
 func NormalizeStress(records []vmap) []stressRow {

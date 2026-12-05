@@ -49,14 +49,16 @@ type QRInfo struct {
 
 // SyncState 后台同步状态：弹窗关了以后，左下角账号栏靠它显示进度。
 type SyncState struct {
-	Running   bool   `json:"running"`
-	Percent   int    `json:"percent"`
-	Stage     string `json:"stage"`
-	OK        bool   `json:"ok"`
-	Err       string `json:"err"`
-	Days      int    `json:"days"`
-	StartedAt string `json:"started_at"`
-	LastSync  string `json:"last_sync"`
+	Running   bool     `json:"running"`
+	Percent   int      `json:"percent"`
+	Stage     string   `json:"stage"`
+	OK        bool     `json:"ok"`
+	Err       string   `json:"err"`
+	Days      int      `json:"days"`
+	Increment bool     `json:"increment"`
+	Truncated []string `json:"truncated"`
+	StartedAt string   `json:"started_at"`
+	LastSync  string   `json:"last_sync"`
 }
 
 // LoginState 扫码状态。
@@ -98,10 +100,14 @@ type App struct {
 	imported   dash.ImportResult
 	profile    UserProfile
 	logs       []LogEntry
+
+	// 历史底座合并只跑一次，同步导入前要等它结束（否则会跟写入抢库锁）
+	histOnce sync.Once
+	histCh   chan struct{}
 }
 
 func NewApp() *App {
-	a := &App{logs: make([]LogEntry, 0, 256)}
+	a := &App{logs: make([]LogEntry, 0, 256), histCh: make(chan struct{})}
 	// 数据层必须在窗口加载页面之前就绪：Wails 的 OnStartup 与前端首个请求存在竞争，
 	// 放到构造函数里同步打开，避免看板首个 /api/health 打到空指针。
 	a.ensureStore()
@@ -119,6 +125,10 @@ func (a *App) startup(ctx context.Context) {
 
 	a.ensureStore()
 	a.log("info", "程序已启动，工作目录：%s", mifit.AppDir())
+
+	// 历史底座合并放到后台：clean_health.db 有 298 MB / 227 万条采样，
+	// 同步做会卡住首屏。合并完 Reload 一次并广播，前端自己刷新出 1900+ 天。
+	go a.ensureHistory()
 
 	// 已有同步导入库则直接用；否则回落到离线看板库
 	if a.store != nil && !a.store.Empty() {
@@ -156,6 +166,57 @@ func (a *App) startup(ctx context.Context) {
 	}
 }
 
+// ensureHistory 把历史底座并进主库，随后重开看板库。
+// 只跑一次；同步导入前会等它结束（见 waitHistory）。
+func (a *App) ensureHistory() {
+	a.histOnce.Do(func() {
+		defer close(a.histCh)
+		target := filepath.Join(mifit.AppDir(), "health.db")
+		a.log("info", "正在检查历史数据底座（%s）…", target)
+		res, err := dash.EnsureHistory(mifit.AppDir(), target)
+		if err != nil {
+			a.log("warn", "历史底座合并失败：%v（看板只显示已同步的日期）", err)
+			return
+		}
+		switch res.Action {
+		case "none":
+			a.log("info", "未找到历史底座库，跳过合并")
+			return
+		case "skipped":
+			a.log("ok", "历史数据已在主库中：%d 天，无需合并", res.Days)
+			return
+		case "copied":
+			a.log("ok", "已复制历史底座为主库：%d 天（源 %s）", res.Days, res.Source)
+		case "merged":
+			a.log("ok", "历史底座已合并：新增日汇总 %d / 采样 %d / 睡眠 %d / 运动 %d，共 %d 天",
+				res.Inserted["daily_summary"], res.Inserted["vital_samples"],
+				res.Inserted["sleep_stages"], res.Inserted["workout_records"], res.Days)
+		}
+		a.mu.Lock()
+		st := a.store
+		a.mu.Unlock()
+		if st != nil {
+			if err := st.Reload(target); err != nil {
+				a.log("warn", "合并后重新加载看板库失败：%v", err)
+				return
+			}
+			a.log("ok", "日期索引已刷新，可用日期 %d 个", len(st.Dates()))
+		}
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "app:data-updated", map[string]any{"reason": "history"})
+		}
+	})
+}
+
+// waitHistory 同步导入前等历史合并收尾，最多 3 分钟。
+func (a *App) waitHistory() {
+	select {
+	case <-a.histCh:
+	case <-time.After(3 * time.Minute):
+		a.log("warn", "等待历史合并超时，直接写入看板库")
+	}
+}
+
 // repairLegacyDates 启动时清掉 date < 2015-01-01 的异常记录，并在后台把
 // synced_data/*.json 重新导入一次，让这些天的数据用正确的时间戳补回来。
 func (a *App) repairLegacyDates() {
@@ -180,6 +241,7 @@ func (a *App) repairLegacyDates() {
 		if _, err := os.Stat(filepath.Join(mifit.DataDir(), "manifest.json")); err != nil {
 			return
 		}
+		a.waitHistory()
 		imp, err := dash.ImportSynced(mifit.DataDir(), dbPath)
 		if err != nil {
 			a.log("warn", "修复历史数据失败：%v", err)
@@ -236,9 +298,7 @@ func (a *App) openStore() {
 			return a.syncing
 		},
 		TriggerSync: func(days int) (map[string]any, error) {
-			if days <= 0 {
-				days = 365
-			}
+			// days <= 0 走增量水位线，与界面「增量同步」同一个口径
 			res, err := a.SyncHealthData(days)
 			if err != nil {
 				return nil, err
@@ -692,12 +752,30 @@ func (a *App) runSync(sess *mifit.Session, days int) (mifit.SyncResult, error) {
 		a.state.Running = false
 		a.mu.Unlock()
 	}()
-	if days <= 0 {
-		days = 365
-	}
 
-	a.log("info", "开始同步最近 %d 天数据…", days)
-	res := mifit.RunSync(sess, days, a.log, a.progress)
+	// days <= 0 表示「增量同步」：本地最新时间戳减 24 小时重叠缓冲做起点。
+	// 手环可能延迟几小时才上传，重叠一天能盖住这段延迟，又不必重拉整个窗口。
+	opts := mifit.SyncOptions{Days: days}
+	if days <= 0 {
+		opts.Incremental = true
+		if st := a.store; st != nil {
+			if wm := st.Watermark(); wm > 0 {
+				start := wm - 24*3600*1000
+				opts.StartTS = start / 1000
+				a.log("info", "增量同步：本地水位线 %s，回退 24h 从 %s 开始",
+					time.UnixMilli(wm).Format("2006-01-02 15:04"),
+					time.UnixMilli(start).Format("2006-01-02 15:04"))
+			}
+		}
+		if opts.StartTS == 0 {
+			opts.Days = 30
+			a.log("info", "本地还没有水位线，增量按最近 30 天处理")
+		}
+	}
+	if days > 0 {
+		a.log("info", "开始同步最近 %d 天数据…", days)
+	}
+	res := mifit.RunSync(sess, opts, a.log, a.progress)
 
 	a.mu.Lock()
 	a.lastSync = res.FinishedAt
@@ -709,13 +787,14 @@ func (a *App) runSync(sess *mifit.Session, days int) (mifit.SyncResult, error) {
 
 	// 把刚落盘的 JSON 汇总进看板库，界面会立刻刷出真实数据
 	a.progress(92, "正在写入看板数据库…")
+	a.waitHistory()
 	dbPath := filepath.Join(mifit.AppDir(), "health.db")
 	imp, err := dash.ImportSynced(mifit.DataDir(), dbPath)
 	if err != nil {
 		a.log("warn", "导入看板数据库失败：%v", err)
 	} else {
-		a.log("ok", "已导入看板库：日汇总 %d / 采样 %d / 睡眠 %d / 运动 %d",
-			imp.Daily, imp.Vital, imp.Sleep, imp.Workouts)
+		a.log("ok", "已导入看板库：官方日汇总 %d / 切片兜底 %d / 采样 %d / 睡眠 %d / 运动 %d",
+			imp.Report, imp.Daily, imp.Vital, imp.Sleep, imp.Workouts)
 		a.mu.Lock()
 		a.imported = imp
 		st := a.store
@@ -737,6 +816,8 @@ func (a *App) runSync(sess *mifit.Session, days int) (mifit.SyncResult, error) {
 	a.state.Stage = "同步完成"
 	a.state.OK = len(res.Errors) == 0
 	a.state.Running = false
+	a.state.Increment = res.Incremental
+	a.state.Truncated = res.Truncated
 	a.state.LastSync = res.FinishedAt
 	st := a.state
 	a.mu.Unlock()

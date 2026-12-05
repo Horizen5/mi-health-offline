@@ -12,9 +12,9 @@ import (
 
 type fakeRuntime struct{}
 
-func (fakeRuntime) DesktopIPC() []byte          { return []byte("/*ipc*/") }
-func (fakeRuntime) WebsocketIPC() []byte        { return []byte("/*ws*/") }
-func (fakeRuntime) RuntimeDesktopJS() []byte    { return []byte("window.runtime=window.runtime||{};") }
+func (fakeRuntime) DesktopIPC() []byte       { return []byte("/*ipc*/") }
+func (fakeRuntime) WebsocketIPC() []byte     { return []byte("/*ws*/") }
+func (fakeRuntime) RuntimeDesktopJS() []byte { return []byte("window.runtime=window.runtime||{};") }
 
 // 走完整的 AssetServer 链路（含 HTML 处理与运行时脚本注入），确认页面最终形态。
 func TestAssetServerFull(t *testing.T) {

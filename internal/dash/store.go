@@ -61,6 +61,13 @@ CREATE TABLE IF NOT EXISTS workout_records (
   raw_json TEXT, sid TEXT, UNIQUE (sid, sport_key, start_ms)
 );
 CREATE TABLE IF NOT EXISTS etl_meta (key TEXT PRIMARY KEY, value TEXT);
+-- 分日期/分指标查询的索引：历史底座合并进来以后 vital_samples 有 200 万行，
+-- 没有这些索引，按日期聚合和脏数据清理都要全表扫，一次导入能卡几分钟。
+CREATE INDEX IF NOT EXISTS idx_vital_date ON vital_samples(date, metric_type);
+CREATE INDEX IF NOT EXISTS idx_vital_ts ON vital_samples(ts_ms);
+CREATE INDEX IF NOT EXISTS idx_sleep_date ON sleep_stages(date);
+CREATE INDEX IF NOT EXISTS idx_sleep_start ON sleep_stages(session_start_ms);
+CREATE INDEX IF NOT EXISTS idx_work_date ON workout_records(date);
 `
 
 // Meta 库规模与可用日期索引（启动时只算轻量部分，全表计数留给首次接口调用）。
@@ -96,6 +103,14 @@ type Store struct {
 	meta  *Meta
 	cal   *calIndex
 	cc    *countCache
+	// qmu 保护「连接生命周期」：查询期间持读锁，Reload 换库时持写锁，
+	// 保证不会在别人正在 Query 的时候把连接 Close 掉（否则报
+	// sql: database is closed）。mu 只管指针，两者不嵌套成环。
+	qmu sync.RWMutex
+	// 增量同步水位线缓存
+	wmMu sync.Mutex
+	wmMS int64
+	wmAt int64
 }
 
 type calSlot struct {
@@ -180,6 +195,10 @@ func Open(path string) (*Store, error) {
 }
 
 // Reload 换库（同步导入完成后调用）。
+//
+// 换指针在 mu 里做，等在途查询结束（qmu 写锁）之后才 Close 旧连接。
+// 旧实现直接 Close，前端正在拉 /api/series/* 时就会撞上
+// `sql: database is closed`，图表偶发空白。
 func (s *Store) Reload(path string) error {
 	fresh, err := Open(path)
 	if err != nil {
@@ -190,14 +209,72 @@ func (s *Store) Reload(path string) error {
 	s.db, s.path, s.empty = fresh.db, fresh.path, fresh.empty
 	s.meta, s.cal, s.cc = fresh.meta, fresh.cal, &countCache{}
 	s.mu.Unlock()
+
+	s.qmu.Lock()
 	if old != nil {
 		old.Close()
 	}
+	s.qmu.Unlock()
+
+	s.wmMu.Lock()
+	s.wmMS, s.wmAt = 0, 0
+	s.wmMu.Unlock()
 	return nil
+}
+
+// lease 借出一个连接，用完必须调用 release。
+// 持有期间 Reload 不会把它关掉。
+func (s *Store) lease() (*sql.DB, func()) {
+	s.qmu.RLock()
+	s.mu.RLock()
+	db := s.db
+	s.mu.RUnlock()
+	if db == nil {
+		s.qmu.RUnlock()
+		return nil, func() {}
+	}
+	return db, s.qmu.RUnlock
+}
+
+// Watermark 本地已入库的最新时间（毫秒）。
+// 增量同步拿它减 24 小时当起点，比「固定拉 30 天」省掉 96% 的重复传输。
+func (s *Store) Watermark() int64 {
+	s.wmMu.Lock()
+	defer s.wmMu.Unlock()
+	if s.wmMS > 0 && time.Now().Unix()-s.wmAt < 30 {
+		return s.wmMS
+	}
+	db, release := s.lease()
+	defer release()
+	if db == nil {
+		return 0
+	}
+	var vital, daily int64
+	_ = db.QueryRow(`SELECT COALESCE(MAX(ts_ms),0) FROM vital_samples WHERE ts_ms >= 100000000000`).Scan(&vital)
+	_ = db.QueryRow(`SELECT COALESCE(MAX(day_start_ms),0) FROM daily_summary WHERE date >= ?`, minValidDate).Scan(&daily)
+	// 日汇总的 day_start_ms 是当天零点，补一天才是「这天结束时」，
+	// 否则当天新增的步数会被起点排除掉。
+	if daily > 0 {
+		daily += dayMS
+	}
+	wm := vital
+	if daily > wm {
+		wm = daily
+	}
+	s.wmMS, s.wmAt = wm, time.Now().Unix()
+	return wm
 }
 
 // Path 当前库路径（空态为空串）。
 func (s *Store) Path() string { return s.path }
+
+// Dates 当前可用日期（旧 -> 新），供合并完成后打日志。
+func (s *Store) Dates() []string {
+	if m := s.getMeta(); m != nil {
+		return m.Dates
+	}
+	return nil
+}
 
 // Empty 是否空态。
 func (s *Store) Empty() bool { return s.empty }
@@ -268,11 +345,17 @@ func (s *Store) PickDate(d string) string {
 // 要几百毫秒，直接拖死了窗口首屏。
 func (s *Store) refreshMeta() {
 	m := &Meta{Counts: map[string]int64{}}
-	db := s.conn()
+	db, release := s.lease()
+	defer release()
+	if db == nil {
+		return
+	}
 
 	avail := []string{}
+	// 原来这里是 LIMIT 900，只够 2.5 年，历史底座并进来后 1900+ 天会被截掉。
+	// 6000 天（16 年）足够覆盖任何真实使用，前端下拉是展开时才生成 DOM，不会拖慢首屏。
 	if rows, err := db.Query(`SELECT date FROM daily_summary WHERE date >= ?
-		ORDER BY date DESC LIMIT 900`, minValidDate); err == nil {
+		ORDER BY date DESC LIMIT 6000`, minValidDate); err == nil {
 		for rows.Next() {
 			var d string
 			if rows.Scan(&d) == nil {
@@ -328,7 +411,11 @@ func (s *Store) counts() (map[string]int64, int64) {
 	if s.cc.done {
 		return s.cc.counts, s.cc.rows
 	}
-	db := s.conn()
+	db, release := s.lease()
+	defer release()
+	if db == nil {
+		return nil, 0
+	}
 	c := map[string]int64{}
 	var rows int64
 	for _, t := range []string{"daily_summary", "vital_samples", "sleep_stages", "workout_records"} {
@@ -362,7 +449,11 @@ func (s *Store) RefreshMeta() {
 // 「那天有没有体征采样」用日汇总里的聚合列推断，避免 GROUP BY vital_samples。
 func (s *Store) buildCalendar() {
 	idx := &calIndex{Dates: map[string]*calSlot{}}
-	db := s.conn()
+	db, release := s.lease()
+	defer release()
+	if db == nil {
+		return
+	}
 	slot := func(d string) *calSlot {
 		e, ok := idx.Dates[d]
 		if !ok {

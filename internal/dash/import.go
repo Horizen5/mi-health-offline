@@ -12,11 +12,18 @@ import (
 
 // 与 mifit 落盘的 JSON 记录结构一一对应（只取导入需要的字段）。
 type dailyRec struct {
-	Date       string  `json:"date"`
-	Steps      int     `json:"steps"`
-	DistanceM  float64 `json:"distance_m"`
-	ActiveKcal float64 `json:"active_kcal"`
-	LastSync   string  `json:"last_record_at"`
+	Date       string   `json:"date"`
+	Steps      int      `json:"steps"`
+	DistanceM  float64  `json:"distance_m"`
+	ActiveKcal float64  `json:"active_kcal"`
+	LastSync   string   `json:"last_record_at"`
+	SIDs       []string `json:"source_sids"`
+}
+
+type sleepSeg struct {
+	StartTS int64  `json:"start_ts"`
+	EndTS   int64  `json:"end_ts"`
+	Stage   string `json:"stage"`
 }
 
 type sleepRec struct {
@@ -29,8 +36,35 @@ type sleepRec struct {
 	AsleepMin   int            `json:"asleep_min"`
 	AwakeMin    int            `json:"awake_min"`
 	Stages      map[string]int `json:"stages"`
+	Segments    []sleepSeg     `json:"segments"`
+	StagedMin   int            `json:"staged_min"`
 	Score       int            `json:"score"`
 	IsNap       bool           `json:"is_nap"`
+	Container   bool           `json:"container"`
+	SID         string         `json:"sid"`
+}
+
+// dailyReportRec 与 mifit.DailyReport 一一对应（官方日汇总）。
+type dailyReportRec struct {
+	Date          string   `json:"date"`
+	Steps         int      `json:"steps"`
+	DistanceM     float64  `json:"distance_m"`
+	ActiveKcal    float64  `json:"active_kcal"`
+	Floors        float64  `json:"floors"`
+	AvgHR         int      `json:"avg_hr"`
+	MaxHR         int      `json:"max_hr"`
+	MinHR         int      `json:"min_hr"`
+	RestHR        int      `json:"rest_hr"`
+	SpO2Avg       float64  `json:"spo2_avg"`
+	StressAvg     float64  `json:"stress_avg"`
+	SleepTotalMin float64  `json:"sleep_total_min"`
+	SleepDeepMin  float64  `json:"sleep_deep_min"`
+	SleepLightMin float64  `json:"sleep_light_min"`
+	SleepRemMin   float64  `json:"sleep_rem_min"`
+	SleepAwakeMin float64  `json:"sleep_awake_min"`
+	SleepScore    int      `json:"sleep_score"`
+	SIDs          []string `json:"source_sids"`
+	UpdateMS      int64    `json:"update_ms"`
 }
 
 type hrRec struct {
@@ -113,7 +147,13 @@ func dateOfMs(ms int64) string {
 // badDate 日期非法或早于 2015 年，整条记录丢弃。
 func badDate(d string) bool { return d == "" || d < minValidDate }
 
-// PurgeBadDates 清掉 date 早于 2015-01-01 的异常记录，返回各表删除条数。
+// PurgeBadDates 清掉异常记录，返回各表删除条数。
+//   - date 早于 2015-01-01（时间戳单位错误那批）
+//   - 10 位秒级时间戳残留（ts_ms / session_start_ms / start_ms < 1e11）
+//
+// 秒级残留会被查询层 start_ms/1000 换算成 1970-01-21，睡眠时间轴起点被拉到
+// 1970，真实分段压成一条细线。旧实现在修复归一化之前写进去的那 59 行，光靠
+// date 过滤清不掉，必须按数值区间补一刀。
 func PurgeBadDates(db *sql.DB) (map[string]int64, error) {
 	out := map[string]int64{}
 	for _, t := range []string{"daily_summary", "vital_samples", "sleep_stages", "workout_records"} {
@@ -123,6 +163,21 @@ func PurgeBadDates(db *sql.DB) (map[string]int64, error) {
 		}
 		n, _ := r.RowsAffected()
 		out[t] = n
+	}
+	secDeletes := []struct{ table, where string }{
+		{"vital_samples", "ts_ms < 100000000000"},
+		{"sleep_stages", "session_start_ms < 100000000000 OR start_ms < 100000000000 OR end_ms < 100000000000"},
+		{"workout_records", "start_ms < 100000000000"},
+	}
+	for _, d := range secDeletes {
+		r, err := db.Exec("DELETE FROM " + d.table + " WHERE " + d.where)
+		if err != nil {
+			return out, err
+		}
+		n, _ := r.RowsAffected()
+		if n > 0 {
+			out[d.table] += n
+		}
 	}
 	return out, nil
 }
@@ -153,6 +208,7 @@ func CleanupDB(path string) (map[string]int64, error) {
 type ImportResult struct {
 	Path        string `json:"path"`
 	Daily       int    `json:"daily"`
+	Report      int    `json:"report"`
 	Vital       int    `json:"vital"`
 	Sleep       int    `json:"sleep"`
 	Workouts    int    `json:"workouts"`
@@ -192,7 +248,9 @@ func ImportSynced(dataDir, dbPath string) (ImportResult, error) {
 
 	now := time.Now().UnixMilli()
 
-	// ---- 日汇总（步数 / 距离 / 活动热量）
+	// ---- 日汇总（步数 / 距离 / 活动热量）——原始切片聚合的兜底路径
+	// 官方日汇总覆盖到的日期会在事务末尾整行覆盖，这里的值只对「官方没给」的
+	// 日期生效。切片聚合本身已按 30 分钟桶跨设备取最大，不再重复累加。
 	var daily []dailyRec
 	if err := readDataset(dataDir, "daily_activity.json", &daily); err == nil {
 		for _, r := range daily {
@@ -201,13 +259,14 @@ func ImportSynced(dataDir, dbPath string) (ImportResult, error) {
 			}
 			start := dayStartMs(r.Date)
 			_, err := tx.Exec(`INSERT INTO daily_summary
-				(date, day_start_ms, steps, distance_m, calories, active_calories, updated_at_ms)
-				VALUES (?,?,?,?,?,?,?)
+				(date, day_start_ms, steps, distance_m, calories, active_calories, source_sids, updated_at_ms)
+				VALUES (?,?,?,?,?,?,?,?)
 				ON CONFLICT(date) DO UPDATE SET
 				  steps=excluded.steps, distance_m=excluded.distance_m,
 				  calories=excluded.calories, active_calories=excluded.active_calories,
+				  source_sids=COALESCE(excluded.source_sids, daily_summary.source_sids),
 				  updated_at_ms=excluded.updated_at_ms`,
-				r.Date, start, r.Steps, r.DistanceM, r.ActiveKcal, r.ActiveKcal, now)
+				r.Date, start, r.Steps, r.DistanceM, r.ActiveKcal, r.ActiveKcal, sidsJSON(r.SIDs), now)
 			if err != nil {
 				return res, err
 			}
@@ -314,13 +373,17 @@ func ImportSynced(dataDir, dbPath string) (ImportResult, error) {
 		}
 	}
 
-	// ---- 睡眠：只保留会话级分期（云端同步拿不到逐段明细）
+	// ---- 睡眠：每晚上面已经择优合并（PickBestSleep），这里按日期先清后写，
+	// 避免上一次同步留下的旧行（尤其是秒级时间戳那批）和新数据并存。
 	var sleeps []sleepRec
 	if err := readDataset(dataDir, "sleep.json", &sleeps); err == nil {
 		for _, r := range sleeps {
 			startMs, endMs := msOf(r.StartTS), msOf(r.EndTS)
-			if badDate(r.Date) || startMs <= 0 || endMs <= startMs {
+			if badDate(r.Date) || r.IsNap || startMs <= 0 || endMs <= startMs {
 				continue
+			}
+			if _, err := tx.Exec(`DELETE FROM sleep_stages WHERE date=?`, r.Date); err != nil {
+				return res, err
 			}
 			deep := float64(r.Stages["deep"])
 			light := float64(r.Stages["light"])
@@ -333,16 +396,38 @@ func ImportSynced(dataDir, dbPath string) (ImportResult, error) {
 			if total <= 0 {
 				total = deep + light + rem + awake
 			}
-			_, err := tx.Exec(`INSERT OR REPLACE INTO sleep_stages
-				(date, session_start_ms, session_end_ms, stage, start_ms, end_ms, duration_min, session_key, sid)
-				VALUES (?,?,?,?,?,?,?,?,?)`,
-				r.Date, startMs, endMs, "unclassified", startMs, endMs, total,
-				fmt.Sprintf("sync-%d", startMs), "")
-			if err != nil {
-				return res, err
+			key := fmt.Sprintf("sync-%d", startMs)
+
+			inserted := 0
+			for _, seg := range r.Segments {
+				sms, ems := msOf(seg.StartTS), msOf(seg.EndTS)
+				if sms <= 0 || ems <= sms || seg.Stage == "" {
+					continue
+				}
+				mins := float64(ems-sms) / 60000
+				if mins <= 0 {
+					continue
+				}
+				if _, err := tx.Exec(`INSERT OR REPLACE INTO sleep_stages
+					(date, session_start_ms, session_end_ms, stage, start_ms, end_ms, duration_min, session_key, sid)
+					VALUES (?,?,?,?,?,?,?,?,?)`,
+					r.Date, startMs, endMs, seg.Stage, sms, ems, mins, key, r.SID); err != nil {
+					return res, err
+				}
+				inserted++
+			}
+			if inserted == 0 {
+				// 只有整段容器（手环那台）的夜晚：写一条 unclassified 块，
+				// 时间轴不空，但不会被算进 deep/light/rem/awake。
+				if _, err := tx.Exec(`INSERT OR REPLACE INTO sleep_stages
+					(date, session_start_ms, session_end_ms, stage, start_ms, end_ms, duration_min, session_key, sid)
+					VALUES (?,?,?,?,?,?,?,?,?)`,
+					r.Date, startMs, endMs, "unclassified", startMs, endMs, total, key, r.SID); err != nil {
+					return res, err
+				}
 			}
 			res.Sleep++
-			_, err = tx.Exec(`INSERT INTO daily_summary
+			_, err := tx.Exec(`INSERT INTO daily_summary
 				(date, day_start_ms, sleep_total_min, sleep_deep_min, sleep_light_min,
 				 sleep_rem_min, sleep_awake_min, sleep_score, updated_at_ms)
 				VALUES (?,?,?,?,?,?,?,?,?)
@@ -352,7 +437,8 @@ func ImportSynced(dataDir, dbPath string) (ImportResult, error) {
 				  sleep_light_min=excluded.sleep_light_min,
 				  sleep_rem_min=excluded.sleep_rem_min,
 				  sleep_awake_min=excluded.sleep_awake_min,
-				  sleep_score=excluded.sleep_score`,
+				  sleep_score=CASE WHEN excluded.sleep_score > 0
+				                   THEN excluded.sleep_score ELSE daily_summary.sleep_score END`,
 				r.Date, dayStartMs(r.Date), total, deep, light, rem, awake, r.Score, now)
 			if err != nil {
 				return res, err
@@ -387,16 +473,77 @@ func ImportSynced(dataDir, dbPath string) (ImportResult, error) {
 		}
 	}
 
-	// ---- 心率日聚合（avg/max/min）
-	if _, err := tx.Exec(`UPDATE daily_summary SET
-		  avg_hr = (SELECT CAST(ROUND(AVG(value)) AS INTEGER) FROM vital_samples v
-		            WHERE v.date = daily_summary.date AND v.metric_type='heart_rate'),
-		  max_hr = (SELECT CAST(MAX(value) AS INTEGER) FROM vital_samples v
-		            WHERE v.date = daily_summary.date AND v.metric_type='heart_rate'),
-		  min_hr = (SELECT CAST(MIN(value) AS INTEGER) FROM vital_samples v
-		            WHERE v.date = daily_summary.date AND v.metric_type='heart_rate')
-		WHERE date IN (SELECT DISTINCT date FROM vital_samples WHERE metric_type='heart_rate')`); err != nil {
+	// ---- 心率日聚合（avg/max/min）—— 只是兜底，官方日汇总会在下面整行覆盖
+	// 用一次 GROUP BY 落到临时表再回填。旧写法是三个按日期相关的子查询，
+	// 历史库有 200 万条采样时等于每行都全表扫一遍，能跑好几分钟。
+	if _, err := tx.Exec(`DROP TABLE IF EXISTS temp.hr_day`); err != nil {
 		return res, err
+	}
+	if _, err := tx.Exec(`CREATE TEMP TABLE hr_day AS
+		SELECT date,
+		  CAST(ROUND(AVG(value)) AS INTEGER) avg_hr,
+		  CAST(MAX(value) AS INTEGER) max_hr,
+		  CAST(MIN(value) AS INTEGER) min_hr
+		FROM vital_samples WHERE metric_type='heart_rate' GROUP BY date`); err != nil {
+		return res, err
+	}
+	if _, err := tx.Exec(`UPDATE daily_summary SET
+		  avg_hr = (SELECT avg_hr FROM hr_day WHERE hr_day.date = daily_summary.date),
+		  max_hr = (SELECT max_hr FROM hr_day WHERE hr_day.date = daily_summary.date),
+		  min_hr = (SELECT min_hr FROM hr_day WHERE hr_day.date = daily_summary.date)
+		WHERE date IN (SELECT date FROM hr_day)`); err != nil {
+		return res, err
+	}
+	_, _ = tx.Exec(`DROP TABLE temp.hr_day`)
+
+	// ---- 官方日汇总：整行覆盖，是 daily_summary 的最终口径
+	// 手机 + 手环已由服务端合并，source_sids 记录参与合并的设备。
+	// 这一步必须放在最后：心率聚合、切片聚合都只是没有官方数据时的兜底。
+	var reports []dailyReportRec
+	if err := readDataset(dataDir, "daily_report.json", &reports); err == nil {
+		for _, r := range reports {
+			if badDate(r.Date) {
+				continue
+			}
+			kcal := r.ActiveKcal
+			_, err := tx.Exec(`INSERT INTO daily_summary
+				(date, day_start_ms, steps, distance_m, floors, calories, active_calories,
+				 rest_hr, avg_hr, max_hr, min_hr, spo2_avg, stress_avg,
+				 sleep_total_min, sleep_deep_min, sleep_light_min, sleep_rem_min, sleep_awake_min,
+				 sleep_score, source_sids, updated_at_ms)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+				ON CONFLICT(date) DO UPDATE SET
+				  steps=excluded.steps,
+				  distance_m=excluded.distance_m,
+				  floors=COALESCE(excluded.floors, daily_summary.floors),
+				  calories=excluded.calories,
+				  active_calories=excluded.active_calories,
+				  rest_hr=COALESCE(excluded.rest_hr, daily_summary.rest_hr),
+				  avg_hr=COALESCE(excluded.avg_hr, daily_summary.avg_hr),
+				  max_hr=COALESCE(excluded.max_hr, daily_summary.max_hr),
+				  min_hr=COALESCE(excluded.min_hr, daily_summary.min_hr),
+				  spo2_avg=COALESCE(excluded.spo2_avg, daily_summary.spo2_avg),
+				  stress_avg=COALESCE(excluded.stress_avg, daily_summary.stress_avg),
+				  sleep_total_min=COALESCE(excluded.sleep_total_min, daily_summary.sleep_total_min),
+				  sleep_deep_min=COALESCE(excluded.sleep_deep_min, daily_summary.sleep_deep_min),
+				  sleep_light_min=COALESCE(excluded.sleep_light_min, daily_summary.sleep_light_min),
+				  sleep_rem_min=COALESCE(excluded.sleep_rem_min, daily_summary.sleep_rem_min),
+				  sleep_awake_min=COALESCE(excluded.sleep_awake_min, daily_summary.sleep_awake_min),
+				  sleep_score=COALESCE(excluded.sleep_score, daily_summary.sleep_score),
+				  source_sids=COALESCE(excluded.source_sids, daily_summary.source_sids),
+				  updated_at_ms=excluded.updated_at_ms`,
+				r.Date, dayStartMs(r.Date), nullInt(r.Steps), nullFloat(r.DistanceM),
+				nullFloat(r.Floors), nullFloat(kcal), nullFloat(kcal),
+				nullInt(r.RestHR), nullInt(r.AvgHR), nullInt(r.MaxHR), nullInt(r.MinHR),
+				nullFloat(r.SpO2Avg), nullFloat(r.StressAvg),
+				nullFloat(r.SleepTotalMin), nullFloat(r.SleepDeepMin), nullFloat(r.SleepLightMin),
+				nullFloat(r.SleepRemMin), nullFloat(r.SleepAwakeMin), nullInt(r.SleepScore),
+				sidsJSON(r.SIDs), now)
+			if err != nil {
+				return res, err
+			}
+			res.Report++
+		}
 	}
 
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO etl_meta(key, value) VALUES
@@ -408,6 +555,34 @@ func ImportSynced(dataDir, dbPath string) (ImportResult, error) {
 		return res, err
 	}
 	return res, nil
+}
+
+// nullInt / nullFloat 用 0 表示「官方没给这一项」，落库为 NULL，
+// 免得把 base 库已有的值覆盖成 0（睡眠评分、静息心率这类经常缺）。
+func nullInt(v int) any {
+	if v == 0 {
+		return nil
+	}
+	return v
+}
+
+func nullFloat(v float64) any {
+	if v == 0 {
+		return nil
+	}
+	return v
+}
+
+// sidsJSON 把设备列表写成 JSON 文本；空列表给 NULL，保留库里的旧值。
+func sidsJSON(sids []string) any {
+	if len(sids) == 0 {
+		return nil
+	}
+	buf, err := json.Marshal(sids)
+	if err != nil {
+		return nil
+	}
+	return string(buf)
 }
 
 func avgInt(vals []int) float64 {

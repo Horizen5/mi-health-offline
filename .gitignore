@@ -1,31 +1,51 @@
-# ---- 数据与运行产物（绝不入库） ----
+# ============================================================
+# 小米运动健康离线版 —— Git 屏蔽规则
+# 原则：个人健康数据、账号凭据、编译产物一律不入库，
+#       仓库只保留可复现的纯源码。
+# ============================================================
+
+# ---- 数据库与原始健康数据（绝不入库）----
 *.db
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite3
 synced_data/
-sync_config.json
+raw/
 
-# ---- 编译产物 ----
+# ---- 账号凭据、本地配置与头像（绝不入库）----
+*sync_config*.json
+*app_settings*.json
+user_avatar.*
+
+# ---- 编译产物与运行时缓存 ----
 *.exe
 *.dll
+build/bin/
+*.WebView2/
+webview2_cache/
+
+# ---- 前端依赖与系统垃圾 ----
+frontend/node_modules/
+# 注意：frontend/dist/ 在本项目中不是构建输出，而是手写的
+# index.html / app.js / app.css / shell.js / shell.css 及图标与字体，
+# 由 Go embed 直接打包，没有任何 node 构建步骤。
+# 屏蔽它等于把整个界面源码排除在归档之外，故保留追踪。
+# frontend/dist/
+.DS_Store
+Thumbs.db
+
+# ---- 其他构建残留 ----
 *.zip
 *.apk
 *.msi
 *.pdb
-build/bin/
 build/archive/
 build/windows/*.syso
-
-# ---- 依赖与虚拟环境 ----
-node_modules/
-.venv/
-venv/
+*.log
 __pycache__/
 *.pyc
-
-# ---- 编辑器 / 系统 ----
+.venv/
+venv/
 .vscode/
 .idea/
-.DS_Store
-Thumbs.db
-*.log

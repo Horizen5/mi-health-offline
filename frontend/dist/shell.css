@@ -1,0 +1,111 @@
+/* ==========================================================================
+   桌面壳层（Wails）：左下角账号栏 + 登录/同步模态框
+   复用看板的 CSS 变量，深浅主题自动跟随，不引入任何新图标资源。
+   ========================================================================== */
+
+body > main { padding-bottom: 84px; }
+
+/* 作者样式里的 display:block 会盖掉 UA 的 [hidden]{display:none}，这里显式兜底 */
+[hidden] { display: none !important; }
+
+/* ------------------------------------------------------------ 左下角账号栏 */
+.acct {
+  position: fixed; left: 18px; bottom: 18px; z-index: 40;
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 16px 8px 9px;
+  background: var(--panel); border: 1px solid var(--bd);
+  border-radius: 999px; box-shadow: var(--shadow);
+  cursor: pointer; user-select: none;
+  transition: border-color .18s, transform .18s, box-shadow .18s;
+  max-width: 360px;
+}
+.acct:hover {
+  border-color: color-mix(in srgb, var(--c-brand) 45%, var(--bd));
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-lg);
+}
+.acct img { width: 28px; height: 28px; border-radius: 8px; flex: 0 0 auto; }
+.acct .txt { display: flex; flex-direction: column; line-height: 1.28; min-width: 0; }
+.acct .t1 { font-size: 12.5px; font-weight: 600; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acct .t2 { font-size: 11.5px; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acct .dotx { width: 7px; height: 7px; border-radius: 50%; background: var(--bad); flex: 0 0 auto; margin-left: 4px; }
+.acct.on .dotx { background: var(--ok); }
+
+/* ------------------------------------------------------------ 模态框 */
+.loginfol {
+  position: fixed; inset: 0; z-index: 90;
+  display: flex; align-items: center; justify-content: center;
+  padding: 28px;
+  background: rgba(12, 14, 18, .44);
+  animation: lgfade .16s ease-out;
+}
+.loginfol[hidden] { display: none; }
+@keyframes lgfade { from { opacity: 0; } to { opacity: 1; } }
+
+.loginbox {
+  width: 470px; max-height: 88vh; overflow: auto;
+  background: var(--panel); color: var(--fg);
+  border: 1px solid var(--bd); border-radius: 18px;
+  box-shadow: var(--shadow-lg);
+  animation: lgpop .18s cubic-bezier(.2, .8, .3, 1);
+}
+@keyframes lgpop { from { transform: translateY(10px) scale(.985); opacity: .6; } to { transform: none; opacity: 1; } }
+
+.lghead {
+  display: flex; align-items: center; gap: 10px;
+  padding: 15px 18px; border-bottom: 1px solid var(--bd);
+}
+.lghead img { width: 22px; height: 22px; border-radius: 6px; }
+.lghead b { font-size: 14px; font-weight: 600; }
+.lghead .x {
+  margin-left: auto; width: 26px; height: 26px; border-radius: 8px;
+  border: 1px solid var(--bd); background: var(--panel2); color: var(--mut);
+  display: grid; place-items: center; cursor: pointer; font-size: 13px; line-height: 1;
+}
+.lghead .x:hover { color: var(--fg); border-color: var(--mut); }
+
+.lgbody { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 13px; }
+
+.lgstate {
+  font-size: 12.5px; color: var(--fg2);
+  background: var(--panel2); border: 1px solid var(--bd);
+  border-radius: var(--r-sm); padding: 9px 12px;
+}
+.lgstate.ok { color: var(--ok); }
+.lgstate.err { color: var(--bad); }
+
+.lgqrwrap {
+  position: relative; align-self: center;
+  width: 208px; height: 208px; border-radius: 16px;
+  background: #fff; border: 1px solid var(--bd);
+  display: grid; place-items: center; overflow: hidden;
+}
+.lgqrwrap img { width: 196px; height: 196px; display: block; }
+.lgqrwrap .ph { font-size: 12px; color: #9aa0aa; text-align: center; padding: 0 18px; }
+
+.lgrow { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--fg2); }
+.lgrow select {
+  flex: 1; font: inherit; color: var(--fg); padding: 6px 10px;
+  border: 1px solid var(--bd); border-radius: 8px; background: var(--panel2);
+}
+
+.lgbtns { display: flex; gap: 10px; }
+.lgbtn {
+  flex: 1; padding: 9px 14px; border-radius: 10px; font: inherit; font-size: 12.5px;
+  border: 1px solid var(--bd); background: var(--panel2); color: var(--fg); cursor: pointer;
+  transition: filter .16s, opacity .16s;
+}
+.lgbtn:hover:not(:disabled) { filter: brightness(.97); }
+.lgbtn:disabled { opacity: .55; cursor: default; }
+.lgbtn.p { background: var(--c-brand); border-color: var(--c-brand); color: #fff; font-weight: 600; }
+
+.lglog {
+  margin: 0; padding: 10px 12px; max-height: 132px; overflow: auto;
+  font: 11.5px/1.55 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--fg2); background: var(--panel2);
+  border: 1px solid var(--bd); border-radius: var(--r-sm);
+  white-space: pre-wrap; word-break: break-all;
+}
+.lglog:empty { display: none; }
+
+.lgfoot { font-size: 11px; color: var(--mut); line-height: 1.6; }

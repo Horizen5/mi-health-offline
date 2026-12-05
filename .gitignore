@@ -1,0 +1,31 @@
+# ---- 数据与运行产物（绝不入库） ----
+*.db
+*.db-wal
+*.db-shm
+synced_data/
+sync_config.json
+
+# ---- 编译产物 ----
+*.exe
+*.dll
+*.zip
+*.apk
+*.msi
+*.pdb
+build/bin/
+build/archive/
+build/windows/*.syso
+
+# ---- 依赖与虚拟环境 ----
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

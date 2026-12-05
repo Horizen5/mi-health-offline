@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>小米运动健康 · 数据看板 v1.1.0</title>
+<link rel="stylesheet" href="./app.css"/>
+<link rel="preload" href="./assets/fonts/MiSansVF.ttf" as="font" type="font/ttf" crossorigin/>
+<script src="./chart.umd.min.js"></script>
+<link rel="stylesheet" href="./shell.css"/>
+</head>
+<body>
+
+<div class="top"><div class="in">
+  <div class="brand"><img class="logo" src="./assets/icons/app_logo.png" alt="小米运动健康" width="30" height="30"/><span>小米运动健康</span><span class="sub">数据看板</span></div>
+  <span class="pill" id="pillSrc"><span class="dot" id="dotSrc"></span><span id="txtSrc">连接中…</span></span>
+  <span class="pill" id="pillUpd"><span id="txtUpd">—</span></span>
+  <span class="sp"></span>
+  <div class="ctl">
+    <select id="date" title="选择日期"></select>
+    <button id="btnToday" class="mini" title="跳到最新有数据的日期">今</button>
+    <button id="btnCal" class="icon calbtn" title="历史数据日历" aria-expanded="false">
+      <img class="i-d" src="./assets/icons/ui_calendar_day.png" alt="" width="16" height="16"/>
+      <img class="i-n" src="./assets/icons/ui_calendar_night.png" alt="" width="16" height="16"/>
+    </button>
+    <select id="range" title="时间范围">
+      <option value="24">近 24 小时</option>
+      <option value="72">近 3 天</option>
+      <option value="168" selected>近 7 天</option>
+      <option value="720">近 30 天</option>
+    </select>
+    <button id="btnTheme" class="icon" title="切换深浅主题"><img src="./assets/icons/ui_theme.svg" alt="" width="16" height="16"/></button>
+  </div>
+</div></div>
+
+<!-- 历史数据日历（小米运动健康「历史数据」样式） -->
+<div class="calfold" id="calFold" hidden>
+  <div class="calpanel" id="calPanel" role="dialog" aria-label="历史数据日历">
+    <div class="calhead">
+      <div class="caltitle">历史数据</div>
+      <div class="caltools">
+        <button id="btnCalToday" class="mini">今</button>
+        <button id="btnCalClose" class="icon ical-close" title="关闭"><img src="./assets/icons/ui_close.svg" alt="" width="14" height="14"/></button>
+      </div>
+    </div>
+    <div class="caltabs" id="calTabs">
+      <button data-view="day" class="on">日视图</button>
+      <button data-view="week">周视图</button>
+      <button data-view="month">月视图</button>
+    </div>
+    <div class="caljump" id="calJump">
+      <button class="calnav" id="calPrev" type="button" title="上一月" aria-label="上一月"><i class="cico prev" aria-hidden="true"></i></button>
+      <span class="cf">
+        <select id="calYear" title="选择年份" aria-label="选择年份"></select>
+        <i class="cv" aria-hidden="true"></i>
+      </span>
+      <span class="cf">
+        <select id="calMonth" title="选择月份" aria-label="选择月份"></select>
+        <i class="cv" aria-hidden="true"></i>
+      </span>
+      <button class="calnav" id="calNext" type="button" title="下一月" aria-label="下一月"><i class="cico next" aria-hidden="true"></i></button>
+    </div>
+    <div class="calsum" id="calSum"></div>
+    <div class="calscroll" id="calScroll"></div>
+    <div class="calfoot" id="calFoot"></div>
+  </div>
+</div>
+
+<main>
+  <div class="toast" id="toast" hidden></div>
+  <div class="hero">
+    <span class="d" id="heroDate">—</span>
+    <span class="w" id="heroWeek"></span>
+    <div class="tags">
+      <span class="pill" id="tagVital">采样 —</span>
+      <span class="pill" id="tagSleepN">睡眠 —</span>
+      <span class="pill" id="tagSportN">运动 —</span>
+    </div>
+  </div>
+
+  <section class="sec"><h2>当日目标</h2><div class="rings" id="rings"></div></section>
+
+  <section class="sec"><h2>关键指标</h2><div class="cards" id="cards"></div></section>
+
+  <section class="sec"><h2>活动趋势</h2>
+    <div class="grid2">
+      <div class="panel">
+        <h3><img src="./assets/icons/metric_step.webp" alt=""/>步数<span class="tag" id="tagSteps"></span></h3>
+        <div class="chart tall"><canvas id="cSteps"></canvas></div>
+      </div>
+      <div class="panel">
+        <h3><img class="i-d" src="./assets/icons/ui_history_day.png" alt=""/><img class="i-n" src="./assets/icons/ui_history_night.png" alt=""/>近 14 天对比<span class="tag" id="tagWeek"></span></h3>
+        <div class="chart tall"><canvas id="cWeek"></canvas></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec"><h2>心率 · 血氧 · 压力</h2>
+    <div class="grid3">
+      <div class="panel">
+        <h3><img src="./assets/icons/metric_heart.webp" alt=""/>心率<span class="tag" id="tagHr"></span></h3>
+        <div class="chart"><canvas id="cHr"></canvas></div>
+      </div>
+      <div class="panel">
+        <h3><img src="./assets/icons/metric_spo2.webp" alt=""/>血氧饱和度<span class="tag" id="tagSpo2"></span></h3>
+        <div class="chart"><canvas id="cSpo2"></canvas></div>
+      </div>
+      <div class="panel">
+        <h3><img src="./assets/icons/metric_stress.webp" alt=""/>压力<span class="tag" id="tagStress"></span></h3>
+        <div class="chart"><canvas id="cStress"></canvas></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec"><h2>睡眠</h2>
+    <div class="panel" id="pSleep">
+      <h3><img src="./assets/icons/metric_sleep.webp" alt=""/>最近一夜 分期<span class="tag" id="tagSleep"></span></h3>
+      <div class="stagebar" id="stagebar"></div>
+      <div class="legend">
+        <span><b style="background:var(--st-deep)"></b>深睡 <span class="v num" id="lgDeep">-</span></span>
+        <span><b style="background:var(--st-light)"></b>浅睡 <span class="v num" id="lgLight">-</span></span>
+        <span><b style="background:var(--st-rem)"></b>REM <span class="v num" id="lgRem">-</span></span>
+        <span><b style="background:var(--st-awake)"></b>清醒 <span class="v num" id="lgAwake">-</span></span>
+        <span style="margin-left:auto">评分 <span class="v num" id="lgScore">-</span></span>
+      </div>
+      <div class="sleeplist" id="sleepList"></div>
+    </div>
+  </section>
+
+  <section class="sec"><h2>运动记录</h2>
+    <div class="panel">
+      <h3><img src="./assets/icons/sport_common.webp" alt=""/>明细
+        <select id="sportType" style="margin-left:auto;font-size:12px;padding:5px 10px"><option value="">全部类型</option></select>
+      </h3>
+      <div class="tblwrap"><table id="tSport">
+        <thead><tr><th>时间</th><th>类型</th><th>时长</th><th>距离</th><th>配速</th><th>卡路里</th><th>平均心率</th><th>训练效果</th></tr></thead>
+        <tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <div class="foot">
+    <span id="footSrc">—</span>
+    <span id="footRows"></span>
+    <span id="footNote">数据来源：本机 SQLite（<code>health.db</code> / <code>clean_health.db</code>）· 云端同步仅在你点击「立即同步」时发生</span>
+  </div>
+</main>
+
+<script type="module" src="./app.js"></script>
+<script src="./shell.js"></script>
+<!-- 左下角账号入口（未登录：点击登录并同步数据 / 已登录：账号 ID 与同步状态） -->
+<div class="acct" id="acctBar" role="button" tabindex="0">
+  <img src="./assets/icons/app_logo.png" alt="小米运动健康"/>
+  <span class="txt">
+    <b class="t1" id="acctTitle">未登录</b>
+    <span class="t2" id="acctSub">点击登录并同步数据</span>
+  </span>
+  <i class="dotx" aria-hidden="true"></i>
+</div>
+
+<!-- 扫码登录 · 同步（模态框，默认隐藏，绝不占据主屏幕） -->
+<div class="loginfol" id="loginFold" hidden>
+  <div class="loginbox" role="dialog" aria-modal="true" aria-label="扫码登录与同步">
+    <div class="lghead">
+      <img src="./assets/icons/app_logo.png" alt=""/>
+      <b>扫码登录 · 同步小米运动健康</b>
+      <button class="x" id="lgClose" title="关闭" aria-label="关闭">✕</button>
+    </div>
+    <div class="lgbody">
+      <div class="lgstate" id="lgState">正在检查登录状态…</div>
+      <div class="lgqrwrap">
+        <img id="lgQR" alt="小米账号登录二维码" hidden/>
+        <div class="ph" id="lgQRph">二维码准备中…</div>
+      </div>
+      <div class="lgrow">
+        <label for="lgDays">同步范围</label>
+        <select id="lgDays">
+          <option value="7">最近 7 天</option>
+          <option value="30" selected>最近 30 天</option>
+          <option value="90">最近 90 天</option>
+          <option value="0">全部（最多 365 天）</option>
+        </select>
+      </div>
+      <div class="lgbtns">
+        <button class="lgbtn" id="lgGen">刷新二维码</button>
+        <button class="lgbtn p" id="lgSync">立即同步</button>
+      </div>
+      <pre class="lglog" id="lgLog"></pre>
+      <div class="lgfoot">同步数据写入 exe 同级目录的 <code>synced_data/</code>，并汇总进 <code>health.db</code> 供看板读取；登录态加密保存在 <code>sync_config.json</code>，下次打开免扫码。</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

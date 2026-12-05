@@ -1,0 +1,178 @@
+package mifit
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/user"
+	"path/filepath"
+	"time"
+)
+
+const (
+	configFileName = "sync_config.json"
+	dataDirName    = "synced_data"
+	configVersion  = 1
+)
+
+// AppDir 返回 exe 所在目录（数据与配置都放在这里，方便携带）。
+func AppDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		if wd, err2 := os.Getwd(); err2 == nil {
+			return wd
+		}
+		return "."
+	}
+	return filepath.Dir(exe)
+}
+
+func ConfigPath() string { return filepath.Join(AppDir(), configFileName) }
+
+func DataDir() string { return filepath.Join(AppDir(), dataDirName) }
+
+// 加密密钥由本机信息派生 —— 目的是避免凭据明文落盘，不属于强加密场景。
+func localKey() []byte {
+	host, _ := os.Hostname()
+	u, _ := user.Current()
+	name := ""
+	if u != nil {
+		name = u.Username
+	}
+	salt := "MiFitSync::v1::miothealth"
+	sum := sha256.Sum256([]byte(salt + "::" + host + "::" + name))
+	return sum[:]
+}
+
+func encryptSecret(plain []byte) (string, error) {
+	block, err := aes.NewCipher(localKey())
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	sealed := gcm.Seal(nonce, nonce, plain, nil)
+	return base64.StdEncoding.EncodeToString(sealed), nil
+}
+
+func decryptSecret(encoded string) ([]byte, error) {
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(localKey())
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) < gcm.NonceSize() {
+		return nil, errors.New("凭据数据损坏")
+	}
+	nonce, cipherText := raw[:gcm.NonceSize()], raw[gcm.NonceSize():]
+	return gcm.Open(nil, nonce, cipherText, nil)
+}
+
+// StoredConfig 是落盘的配置文件结构（凭据段为密文）。
+type StoredConfig struct {
+	Version int    `json:"version"`
+	UserID  string `json:"user_id"`
+	Region  string `json:"region"`
+	SavedAt string `json:"saved_at"`
+	Payload string `json:"payload"`
+}
+
+// Secret 是被加密保存的凭据内容。
+type Secret struct {
+	CUserID      string `json:"cuser_id"`
+	PassToken    string `json:"pass_token"`
+	Ssecurity    string `json:"ssecurity"`
+	Cookies      string `json:"cookies"`
+	ServiceToken string `json:"service_token"`
+}
+
+// SaveConfig 把会话凭据加密写入 exe 同级目录的 sync_config.json。
+func SaveConfig(s *Session, serviceToken string) error {
+	sec := Secret{
+		CUserID:      s.CUserID,
+		PassToken:    s.PassToken,
+		Ssecurity:    base64.StdEncoding.EncodeToString(s.Ssecurity),
+		Cookies:      s.Cookies(),
+		ServiceToken: serviceToken,
+	}
+	plain, err := json.Marshal(sec)
+	if err != nil {
+		return err
+	}
+	enc, err := encryptSecret(plain)
+	if err != nil {
+		return err
+	}
+	cfg := StoredConfig{
+		Version: configVersion,
+		UserID:  s.UserID,
+		Region:  s.Region,
+		SavedAt: time.Now().Format(time.RFC3339),
+		Payload: enc,
+	}
+	buf, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := ConfigPath()
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
+		return fmt.Errorf("写入配置文件失败: %w", err)
+	}
+	return os.Rename(tmp, path)
+}
+
+// LoadConfig 读取配置并用其恢复会话。
+func LoadConfig() (*Session, *StoredConfig, error) {
+	path := ConfigPath()
+	buf, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	var cfg StoredConfig
+	if err := json.Unmarshal(buf, &cfg); err != nil {
+		return nil, nil, fmt.Errorf("配置文件解析失败: %w", err)
+	}
+	plain, err := decryptSecret(cfg.Payload)
+	if err != nil {
+		return nil, &cfg, fmt.Errorf("凭据解密失败（可能换过电脑）: %w", err)
+	}
+	var sec Secret
+	if err := json.Unmarshal(plain, &sec); err != nil {
+		return nil, &cfg, err
+	}
+	ssecurity, err := base64.StdEncoding.DecodeString(sec.Ssecurity)
+	if err != nil {
+		return nil, &cfg, errors.New("ssecurity 数据损坏")
+	}
+	sess := NewSession(cfg.UserID, sec.CUserID, sec.PassToken, ssecurity, sec.Cookies, cfg.Region)
+	return sess, &cfg, nil
+}
+
+// RemoveConfig 删除本地登录态。
+func RemoveConfig() error {
+	err := os.Remove(ConfigPath())
+	if err != nil && os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}

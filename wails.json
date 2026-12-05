@@ -1,0 +1,20 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "sync_app_go",
+  "outputfilename": "小米运动健康扫码同步_v1.1.0",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "",
+  "author": {
+    "name": "local",
+    "email": "local@localhost"
+  },
+  "info": {
+    "companyName": "local",
+    "productName": "小米运动健康扫码同步",
+    "productVersion": "1.1.0",
+    "copyright": "",
+    "comments": "Mi Fitness QR login + cloud sync"
+  }
+}

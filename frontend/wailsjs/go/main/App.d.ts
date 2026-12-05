@@ -22,6 +22,10 @@ export function OpenDataDir():Promise<void>;
 
 export function ReadManifest():Promise<mifit.Manifest>;
 
+export function StartSyncAsync(arg1:number):Promise<main.SyncState>;
+
 export function SyncHealthData(arg1:number):Promise<mifit.SyncResult>;
+
+export function SyncState():Promise<main.SyncState>;
 
 export function UIAutoTest():Promise<boolean>;

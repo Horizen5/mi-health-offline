@@ -15,7 +15,12 @@
 
   let st = null;        // 最近一次 AppStatus
   let pollTimer = 0;    // 扫码状态轮询
+  let syncPoll = 0;     // 后台同步进度轮询
+  let cdTimer = 0;      // 3-2-1 自动关闭倒计时
   let busy = false;     // 同步进行中
+  let syncing = false;  // Go 端后台同步是否在跑
+  let syncPct = 0;      // 后台同步百分比
+  let justSynced = false;
   let qrBusy = false;   // 二维码申请中（单飞，防止连点/定时器叠加重复刷新）
   let qrSeq = 0;        // 申请序号，丢弃过期回包
   let qrAt = 0;         // 本次二维码生成时间
@@ -71,11 +76,26 @@
     const bar = $('acctBar');
     if (!bar || !st) return;
     const logged = isLoggedIn();
-    bar.classList.toggle('on', logged);
+    bar.classList.toggle('on', logged && !syncing);
+    bar.classList.toggle('sync', syncing);
+
+    const prog = $('acctProg');
+    if (prog) {
+      prog.hidden = !syncing;
+      const fill = prog.firstElementChild;
+      if (fill) fill.style.width = Math.max(2, syncPct) + '%';
+    }
+
     $('acctTitle').textContent = logged ? `小米账号 ${st.user_id}` : '未登录';
-    $('acctSub').textContent = logged
-      ? (st.last_sync ? `已同步 ${fmtTime(st.last_sync)}` : '点击同步数据')
-      : '点击登录并同步数据';
+    if (syncing) {
+      $('acctSub').textContent = `正在后台同步 (${syncPct}%)…`;
+    } else if (logged) {
+      $('acctSub').textContent = justSynced
+        ? '已登录 · 刚刚同步'
+        : (st.last_sync ? `已登录 · 已同步 ${fmtTime(st.last_sync)}` : '已登录 · 点击同步数据');
+    } else {
+      $('acctSub').textContent = '点击登录并同步数据';
+    }
     bar.title = logged
       ? `账号 ${st.user_id} · 版本 v${st.version}`
       : '点击扫码登录小米运动健康';
@@ -110,11 +130,16 @@
       : '扫码后自动同步最近 30 天健康数据';
     if (logged) {
       $('lgUid').textContent = `账号 ${st.user_id}`;
-      $('lgUsub').textContent = st.last_sync
-        ? `上次同步 ${fmtTime(st.last_sync)}`
-        : '已连接小米运动健康云端';
+      $('lgUsub').textContent = syncing
+        ? `正在后台同步 ${syncPct}%`
+        : (st.last_sync ? `上次同步 ${fmtTime(st.last_sync)}` : '已连接小米运动健康云端');
       stopPoll();
-      setState('');
+      if (!syncing) setState('');
+      const btn = $('lgSync');
+      if (btn) {
+        btn.disabled = syncing;
+        btn.textContent = syncing ? `同步中 ${syncPct}%…` : '立即同步';
+      }
     }
   }
 
@@ -141,9 +166,10 @@
           renderPanes();
           setState(`已登录：账号 ${s.user_id}`, 'ok');
           logLine(`登录成功，账号 ${s.user_id}`);
+          // 登录成功立刻起后台同步（文案承诺了「扫码后自动同步」就要做到）
           if (!autoSynced) {
             autoSynced = true;
-            setTimeout(() => { if (isLoggedIn() && !busy) doSync(); }, 700);
+            setTimeout(() => { if (isLoggedIn() && !syncing) launchSync(getDays()); }, 500);
           }
           return;
         }
@@ -232,59 +258,142 @@
     });
   }
 
-  async function doSync() {
+  function stopSyncPoll() {
+    if (syncPoll) {
+      clearInterval(syncPoll);
+      syncPoll = 0;
+    }
+  }
+
+  function clearCountdown() {
+    if (cdTimer) {
+      clearInterval(cdTimer);
+      cdTimer = 0;
+    }
+  }
+
+  /* 3-2-1：同步一启动就开始倒数，到 0 自动关窗，同步在 Go 后台继续跑。
+     用户随时点右上角 × 也能立刻关，二者互不干扰。 */
+  function startCountdown() {
+    clearCountdown();
+    let n = 3;
+    const paint = () => {
+      const line = `同步已启动，${n} 秒后自动关闭 (${n}s)…`;
+      setState(line, 'ok');
+      const btn = $('lgSync');
+      if (btn) btn.textContent = line;
+    };
+    paint();
+    cdTimer = setInterval(() => {
+      n -= 1;
+      if (n > 0) {
+        paint();
+        return;
+      }
+      clearCountdown();
+      closeModal();
+    }, 1000);
+  }
+
+  /* 后台进度：弹窗关掉以后，左下角胶囊继续显示「正在后台同步 xx%」。 */
+  function watchSync(seed) {
+    syncing = true;
+    syncPct = Math.max(syncPct, (seed && seed.percent) || 1);
+    renderBar();
+    stopSyncPoll();
     const app = G();
-    if (!app || busy) return;
+    if (!app) return;
+    syncPoll = setInterval(async () => {
+      let s;
+      try {
+        s = await app.SyncState();
+      } catch (e) {
+        return;
+      }
+      if (!s) return;
+      syncPct = Math.max(0, Math.min(100, s.percent || 0));
+      syncing = !!s.running;
+      renderBar();
+      if (syncing && !$('loginFold').hidden && cdTimer) {
+        // 倒计时期间状态行让位给倒计时，这里只更新账号卡副标题
+        const sub = $('lgUsub');
+        if (sub) sub.textContent = `正在后台同步 ${syncPct}%`;
+      }
+      if (syncing) return;
+      stopSyncPoll();
+      await finishSync(s);
+    }, 600);
+  }
+
+  async function finishSync(s) {
+    syncing = false;
+    syncPct = 100;
+    justSynced = !s || s.ok !== false;
+    if (s && s.err) {
+      setState('同步失败：' + s.err, 'err');
+      logLine('同步失败：' + s.err);
+    } else {
+      logLine('后台同步完成，正在刷新看板');
+    }
+    await refreshStatus();
+    renderBar();
+    if (s && !s.err) {
+      const btn = $('lgSync');
+      if (btn) { btn.disabled = false; btn.textContent = '立即同步'; }
+      if ($('loginFold').hidden) {
+        // 关窗状态：等看板刷完再让「刚刚同步」停留一会儿
+      }
+    }
+    const dash = window.__dash;
+    if (dash && dash.refreshAll) await dash.refreshAll();
+    else if (dash && dash.reload) await dash.reload();
+    justSynced = true;
+    renderBar();
+  }
+
+  /* 点「立即同步」/ 扫码登录成功后：立刻起后台任务 + 倒计时，界面马上给反馈 */
+  async function launchSync(days) {
+    const app = G();
+    if (!app || syncing) return;
+    const btn = $('lgSync');
+    if (btn) btn.disabled = true;
+    setState('正在启动同步…', 'ok');
+    logLine(`开始同步（${days > 0 ? days + ' 天' : '全部'}）`);
+    try {
+      const seed = await app.StartSyncAsync(days);
+      watchSync(seed);
+      startCountdown();
+    } catch (e) {
+      syncing = false;
+      if (btn) { btn.disabled = false; btn.textContent = '立即同步'; }
+      setState('启动同步失败：' + e, 'err');
+      logLine('启动同步失败：' + e);
+    }
+  }
+
+  async function doSync() {
     if (!isLoggedIn()) {
       setState('请先扫码登录', 'err');
       return;
     }
-    const days = getDays();
-    busy = true;
-    const syncBtn = $('lgSync');
-    const genBtn = $('lgGen');
-    if (syncBtn) { syncBtn.disabled = true; syncBtn.textContent = '同步中…'; }
-    if (genBtn) genBtn.disabled = true;
-    setState(days > 0 ? `正在同步最近 ${days} 天数据…` : '正在同步全部数据，请稍候…');
-    logLine(`开始同步（${days > 0 ? days + ' 天' : '全部'}）`);
+    if (syncing) return;
     autoSynced = true;
-    try {
-      const res = await app.SyncHealthData(days);
-      const c = (res && res.counts) || {};
-      logLine(`同步完成：日汇总 ${c.daily_activity || 0} 天，睡眠 ${c.sleep || 0} 段，` +
-        `心率 ${c.heart_rate || 0} 条，血氧 ${c.spo2 || 0} 条，压力 ${c.stress || 0} 条，运动 ${c.workouts || 0} 条`);
-      if (res && res.errors && res.errors.length) {
-        res.errors.slice(0, 5).forEach((x) => logLine('警告：' + x));
-      }
-      setState('同步完成，正在刷新看板…', 'ok');
-      await refreshStatus();
-
-      try {
-        const h = await fetch('/api/health', { cache: 'no-store' }).then((r) => r.json());
-        const latest = h && h.default_date;
-        setTimeout(() => {
-          if (latest) location.replace('/?date=' + encodeURIComponent(latest));
-          else location.reload();
-        }, 900);
-      } catch (e) {
-        setTimeout(() => location.reload(), 900);
-      }
-    } catch (e) {
-      setState('同步失败：' + e, 'err');
-      logLine('同步失败：' + e);
-    } finally {
-      busy = false;
-      if (syncBtn) { syncBtn.disabled = false; syncBtn.textContent = '立即同步'; }
-      if (genBtn) genBtn.disabled = false;
-    }
+    busy = true;
+    await launchSync(getDays());
+    busy = false;
   }
 
   /* ------------------------------------------------------------ 模态框 */
 
   function openModal() {
+    if (window.CSelect) window.CSelect.closeAll();
     $('loginFold').hidden = false;
     refreshStatus().then(() => {
       renderPanes();
+      if (syncing) {
+        setState(`正在后台同步 ${syncPct}%…`, 'ok');
+        return;
+      }
       if (isLoggedIn()) {
         if (!st.last_sync) setState('已登录，点击「立即同步」拉取云端数据', 'ok');
         else setState('');
@@ -295,8 +404,10 @@
   }
 
   function closeModal() {
+    clearCountdown();          // 关闭只停倒计时，后台同步继续跑
     $('loginFold').hidden = true;
     stopPoll();
+    if (syncing) renderBar();
   }
 
   /* ------------------------------------------------------------ 初始化 */
@@ -332,6 +443,12 @@
       window.runtime.EventsOn('app:data-updated', () => {
         if (window.__dash && window.__dash.reload) window.__dash.reload();
       });
+      window.runtime.EventsOn('app:sync-progress', (s) => {
+        if (!s) return;
+        syncing = !!s.running;
+        syncPct = s.percent || syncPct;
+        renderBar();
+      });
     }
   }
 
@@ -342,6 +459,18 @@
       setState('后端尚未就绪，登录与同步暂不可用', 'err');
       logLine('未检测到 Wails 绑定，登录/同步不可用');
     }
+
+    // 上次会话如果在同步中被关掉，这里接着显示进度，而不是假装什么都没发生
+    try {
+      const app = G();
+      if (app) {
+        const s = await app.SyncState();
+        if (s && s.running) {
+          syncPct = s.percent || 1;
+          watchSync(s);
+        }
+      }
+    } catch (e) { /* 旧版没有该接口时忽略 */ }
     try {
       const app = G();
       if (app) {
@@ -385,6 +514,21 @@
       const cal = $('btnCal');
       const closeBox = $('lgClose').getBoundingClientRect();
 
+      // 自定义下拉 / 月亮图标的光学居中 / 顶部日期
+      const csWrap = document.querySelector('.ctl > .cs');
+      const csBtn = csWrap && csWrap.querySelector('.csbtn');
+      const csMenu = csWrap && csWrap.querySelector('.csmenu');
+      const dateLab = csBtn ? csBtn.querySelector('.cslab').textContent.trim() : '';
+      const moon = document.querySelector('.themebtn .ic-moon');
+      const tb = $('btnTheme').getBoundingClientRect();
+      const mb = moon ? moon.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+      const moonOff = {
+        dx: Math.round((mb.left + mb.width / 2 - (tb.left + tb.width / 2)) * 10) / 10,
+        dy: Math.round((mb.top + mb.height / 2 - (tb.top + tb.height / 2)) * 10) / 10,
+        size: `${Math.round(mb.width)}x${Math.round(mb.height)}`,
+      };
+      const csStyle = csMenu ? getComputedStyle(csMenu) : null;
+
       app.FrontendReady(JSON.stringify({
         stage: ok ? 'autotest-ok' : 'autotest-fail',
         qrPx: qrW,
@@ -396,7 +540,17 @@
         closeSize: `${Math.round(closeBox.width)}x${Math.round(closeBox.height)}`,
         calSize: `${cal.offsetWidth}x${cal.offsetHeight}`,
         ctl,
+        ctlTags: [...document.querySelectorAll('.ctl > *')].map((n) => n.tagName.toLowerCase()),
+        customSelect: !!csBtn,
+        csMenuRadius: csStyle ? csStyle.borderRadius : '',
+        dateLabel: dateLab,
+        dateIs1970: /1970/.test(dateLab),
+        moonOff,
+        themeStrokeWidth: moon ? getComputedStyle(moon).strokeWidth : '',
         loggedIn: isLoggedIn(),
+        syncing,
+        syncPct,
+        acctText: $('acctSub').textContent,
         statusDbRows: st ? st.db_rows : 0,
         heroDate: $('heroDate').textContent,
         ringText: $('rings').innerText.replace(/\s+/g, ' ').slice(0, 60),

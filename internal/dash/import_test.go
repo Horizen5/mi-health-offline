@@ -1,6 +1,7 @@
 package dash
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -101,5 +102,84 @@ func TestImportSynced(t *testing.T) {
 	dates := st.CalendarDates()
 	if !dates["dates"].(map[string]*calSlot)[day].HasWorkout {
 		t.Fatal("日历索引未标记运动")
+	}
+}
+
+// 真实云端给的是 10 位秒级时间戳。早期实现直接把它当毫秒喂给 time.UnixMilli，
+// 1.79e9 变成 1970-01-22，看板日期下拉直接冒出 1970 年。这个用例把它钉死。
+func TestImportSecondTimestamps(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "synced_data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const day = "2026-11-06"
+	sec := dayStartMs(day) / 1000 // 秒级
+
+	write := func(name string, records any) {
+		buf, _ := json.Marshal(map[string]any{"count": 1, "records": records})
+		if err := os.WriteFile(filepath.Join(dataDir, name), buf, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("heart_rate.json", []map[string]any{
+		{"ts": sec + 60, "bpm": 68},
+		{"ts": sec + 60*30, "bpm": 92},
+	})
+	write("spo2.json", []map[string]any{{"ts": sec + 120, "spo2": 96}})
+	write("sleep.json", []map[string]any{
+		{"date": day, "start_ts": sec - 3600, "end_ts": sec + 7*3600,
+			"duration_min": 480, "asleep_min": 470, "awake_min": 10, "score": 85},
+	})
+	write("workouts.json", []map[string]any{
+		{"ts": sec + 5*3600, "type": "outdoor_walking", "duration_min": 30,
+			"distance_m": 3000.0, "calories": 150.0, "avg_hr": 120, "max_hr": 140},
+	})
+
+	dbPath := filepath.Join(dir, "health.db")
+	if _, err := ImportSynced(dataDir, dbPath); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var n int64
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM vital_samples WHERE date < '2015-01-01'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("不应出现 1970 记录，实际 %d 条", n)
+	}
+	var badTS int64
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM vital_samples WHERE ts_ms < 100000000000`).Scan(&badTS); err != nil {
+		t.Fatal(err)
+	}
+	if badTS != 0 {
+		t.Fatalf("ts_ms 必须是毫秒，仍有 %d 条秒级", badTS)
+	}
+
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ov := st.Overview(day)
+	if ov["hr_last"] != int64(92) {
+		t.Fatalf("当天最新心率应 92，实际 %v（日期算错就取不到）", ov["hr_last"])
+	}
+	if got := st.PickDate(""); got != day {
+		t.Fatalf("默认日期应为 %s，实际 %s", day, got)
+	}
+	for _, d := range st.meta.Dates {
+		if d < minValidDate {
+			t.Fatalf("日期列表混进异常日期 %s", d)
+		}
+	}
+	night, _ := ov["sleep_last"].(map[string]any)
+	if night == nil || night["bedtime"] != (sec-3600) {
+		t.Fatalf("睡眠入睡时间应按秒输出，实际 %v", night["bedtime"])
 	}
 }

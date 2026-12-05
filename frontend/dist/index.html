@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>小米运动健康 · 数据看板 v1.2.0</title>
+<title>小米运动健康 · 数据看板 v1.3.0</title>
 <link rel="stylesheet" href="./app.css"/>
-<link rel="preload" href="./assets/fonts/MiSansVF.ttf" as="font" type="font/ttf" crossorigin/>
 <script src="./chart.umd.min.js"></script>
+<script src="./cselect.js"></script>
 <link rel="stylesheet" href="./shell.css"/>
 </head>
 <body>
@@ -17,26 +17,20 @@
   <span class="pill" id="pillUpd"><span id="txtUpd">—</span></span>
   <span class="sp"></span>
   <div class="ctl">
-    <label class="sel" title="选择日期">
-      <select id="date" aria-label="选择日期"></select>
-      <svg class="cv" viewBox="27 33 36 24" aria-hidden="true"><path d="M58.5,38.5L45.5,51.5L32.5,38.5" fill="none" stroke="currentColor" stroke-width="5.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
-    </label>
+    <select id="date" aria-label="选择日期" title="选择日期"></select>
     <button id="btnToday" class="mini" title="跳到最新有数据的日期">今</button>
     <button id="btnCal" class="icon calbtn" title="历史数据日历" aria-expanded="false">
       <img class="i-d" src="./assets/icons/ui_calendar_day.png" alt="" width="16" height="16"/><img class="i-n" src="./assets/icons/ui_calendar_night.png" alt="" width="16" height="16"/>
     </button>
-    <label class="sel" title="时间范围">
-      <select id="range" aria-label="时间范围">
-        <option value="24">近 24 小时</option>
-        <option value="72">近 3 天</option>
-        <option value="168" selected>近 7 天</option>
-        <option value="720">近 30 天</option>
-      </select>
-      <svg class="cv" viewBox="27 33 36 24" aria-hidden="true"><path d="M58.5,38.5L45.5,51.5L32.5,38.5" fill="none" stroke="currentColor" stroke-width="5.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
-    </label>
+    <select id="range" aria-label="时间范围" title="时间范围">
+      <option value="24">近 24 小时</option>
+      <option value="72">近 3 天</option>
+      <option value="168" selected>近 7 天</option>
+      <option value="720">近 30 天</option>
+    </select>
     <button id="btnTheme" class="icon themebtn" title="切换深浅主题">
-      <svg class="ic-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 14.3A8.6 8.6 0 1 1 9.7 3.4a6.9 6.9 0 0 0 10.9 10.9z"/></svg>
-      <svg class="ic-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.1"/><path d="M12 2.7v2.2M12 19.1v2.2M2.7 12h2.2M19.1 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4L17 7M7 17l-1.6 1.6"/></svg>
+      <svg class="ic-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      <svg class="ic-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.5M12 18.9v2.5M2.6 12h2.5M18.9 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M18.7 5.3l-1.8 1.8M7.1 16.9l-1.8 1.8"/></svg>
     </button>
   </div>
 </div></div>
@@ -60,11 +54,9 @@
       <button class="calnav" id="calPrev" type="button" title="上一月" aria-label="上一月"><i class="cico prev" aria-hidden="true"></i></button>
       <span class="cf">
         <select id="calYear" title="选择年份" aria-label="选择年份"></select>
-        <i class="cv" aria-hidden="true"></i>
       </span>
       <span class="cf">
         <select id="calMonth" title="选择月份" aria-label="选择月份"></select>
-        <i class="cv" aria-hidden="true"></i>
       </span>
       <button class="calnav" id="calNext" type="button" title="下一月" aria-label="下一月"><i class="cico next" aria-hidden="true"></i></button>
     </div>
@@ -138,7 +130,7 @@
   <section class="sec"><h2>运动记录</h2>
     <div class="panel">
       <h3><img src="./assets/icons/sport_common.webp" alt=""/>明细
-        <select id="sportType" style="margin-left:auto;font-size:12px;padding:5px 10px"><option value="">全部类型</option></select>
+        <select id="sportType" class="csinline" aria-label="运动类型"><option value="">全部类型</option></select>
       </h3>
       <div class="tblwrap"><table id="tSport">
         <thead><tr><th>时间</th><th>类型</th><th>时长</th><th>距离</th><th>配速</th><th>卡路里</th><th>平均心率</th><th>训练效果</th></tr></thead>
@@ -155,13 +147,14 @@
 
 <script type="module" src="./app.js"></script>
 <script src="./shell.js"></script>
-<!-- 左下角账号入口（未登录：点击登录并同步数据 / 已登录：账号 ID 与同步状态） -->
-<div class="acct" id="acctBar" role="button" tabindex="0">
+<!-- 左下角账号入口（未登录：点击登录并同步数据 / 已登录：账号 ID 与后台同步进度） -->
+<div class="acct" id="acctBar" role="button" tabindex="0" aria-live="polite">
   <img src="./assets/icons/mi_app_icon.png" alt="小米运动健康"/>
   <span class="txt">
     <b class="t1" id="acctTitle">未登录</b>
     <span class="t2" id="acctSub">点击登录并同步数据</span>
   </span>
+  <span class="acctprog" id="acctProg" hidden><i style="width:0%"></i></span>
   <i class="dotx" aria-hidden="true"></i>
 </div>
 
@@ -193,7 +186,7 @@
     <!-- 已登录：账号卡 + 同步范围 + 主按钮 -->
     <section class="lgpane" id="lgPaneUser" hidden>
       <div class="lgacct">
-        <img src="./assets/icons/mi_app_icon.png" alt=""/>
+        <span class="lgav"><img src="./assets/icons/avatar_default.png" alt=""/></span>
         <div class="lgacctxt">
           <b id="lgUid">—</b>
           <span id="lgUsub">已连接小米运动健康云端</span>

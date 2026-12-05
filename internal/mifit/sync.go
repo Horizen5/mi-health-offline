@@ -102,8 +102,22 @@ func (m vmap) items(key string) []vmap {
 	return out
 }
 
+// secOf 把任意时间戳统一成「秒」。
+// 小米云端不同接口混用两种单位：多数是 10 位秒级，个别字段（如 date_time）给
+// 13 位毫秒级。统一按 < 1e11 视为秒处理，否则除以 1000，避免后面按小时差算成
+// 1970 年或公元 5 万年。
+func secOf(ts int64) int64 {
+	if ts >= millisecondFloor {
+		return ts / 1000
+	}
+	return ts
+}
+
+// millisecondFloor 12 位整数分界：小于它一定是秒级。
+const millisecondFloor = 100_000_000_000
+
 func recordTime(item vmap) (int64, int) {
-	ts := int64(item.int0("time", "timestamp", "start_time"))
+	ts := secOf(int64(item.int0("time", "timestamp", "start_time")))
 	offset := item.int0("zone_offset")
 	return ts, offset
 }
@@ -112,14 +126,14 @@ func fmtTS(ts int64, offset int) string {
 	if ts <= 0 {
 		return ""
 	}
-	return time.Unix(ts, 0).In(time.FixedZone("", offset)).Format("2006-01-02T15:04:05-07:00")
+	return time.Unix(secOf(ts), 0).In(time.FixedZone("", offset)).Format("2006-01-02T15:04:05-07:00")
 }
 
 func dateTS(ts int64, offset int) string {
 	if ts <= 0 {
 		return ""
 	}
-	return time.Unix(ts, 0).In(time.FixedZone("", offset)).Format("2006-01-02")
+	return time.Unix(secOf(ts), 0).In(time.FixedZone("", offset)).Format("2006-01-02")
 }
 
 func parseValue(item vmap) vmap {
@@ -320,8 +334,8 @@ func NormalizeSleep(records []vmap) []sleepRow {
 	for _, item := range records {
 		p := parseValue(item)
 		ts, off := recordTime(item)
-		startTS := int64(p.int0("bedtime", "device_bedtime", "bed_timestamp"))
-		endTS := int64(p.int0("wake_up_time", "device_wake_up_time", "out_bed_timestamp"))
+		startTS := secOf(int64(p.int0("bedtime", "device_bedtime", "bed_timestamp")))
+		endTS := secOf(int64(p.int0("wake_up_time", "device_wake_up_time", "out_bed_timestamp")))
 		if endTS == 0 {
 			endTS = ts
 		}
@@ -339,8 +353,8 @@ func NormalizeSleep(records []vmap) []sleepRow {
 		}
 		stages := map[string]int{"deep": 0, "light": 0, "rem": 0, "awake": 0}
 		for _, seg := range p.items("items") {
-			segStart := int64(seg.int0("start_time"))
-			segEnd := int64(seg.int0("end_time"))
+			segStart := secOf(int64(seg.int0("start_time")))
+			segEnd := secOf(int64(seg.int0("end_time")))
 			mins := int((segEnd - segStart) / 60)
 			if mins <= 0 {
 				continue
@@ -385,7 +399,7 @@ func NormalizeHeartRate(records []vmap, kind string) []hrRow {
 		p := parseValue(item)
 		ts, off := recordTime(item)
 		if kind == "resting" {
-			if v := int64(p.int0("date_time")); v > 0 {
+			if v := secOf(int64(p.int0("date_time"))); v > 0 {
 				ts = v
 			}
 		}
@@ -417,7 +431,7 @@ func NormalizeSpo2(records []vmap) []spo2Row {
 	for _, item := range records {
 		p := parseValue(item)
 		ts, off := recordTime(item)
-		if v := int64(p.int0("time")); v > 0 {
+		if v := secOf(int64(p.int0("time"))); v > 0 {
 			ts = v
 		}
 		v := p.int0("spo2", "value")
@@ -442,7 +456,7 @@ func NormalizeStress(records []vmap) []stressRow {
 	for _, item := range records {
 		p := parseValue(item)
 		ts, off := recordTime(item)
-		if v := int64(p.int0("time")); v > 0 {
+		if v := secOf(int64(p.int0("time"))); v > 0 {
 			ts = v
 		}
 		score := p.int0("stress", "score", "value")
@@ -526,11 +540,11 @@ func NormalizeWorkouts(records []vmap) []workoutRow {
 	for _, item := range records {
 		p := parseValue(item)
 		off := item.int0("zone_offset")
-		startTS := int64(p.int0("start_time"))
+		startTS := secOf(int64(p.int0("start_time")))
 		if startTS == 0 {
 			startTS, _ = recordTime(item)
 		}
-		endTS := int64(p.int0("end_time"))
+		endTS := secOf(int64(p.int0("end_time")))
 		duration := p.int0("duration")
 		if endTS == 0 && startTS > 0 {
 			endTS = startTS + int64(duration)
@@ -583,11 +597,11 @@ func NormalizeAbnormalHR(records []vmap) []eventRow {
 	for _, item := range records {
 		p := parseValue(item)
 		off := item.int0("zone_offset")
-		startTS := int64(p.int0("start_time"))
+		startTS := secOf(int64(p.int0("start_time")))
 		if startTS == 0 {
 			startTS, _ = recordTime(item)
 		}
-		endTS := int64(p.int0("end_time"))
+		endTS := secOf(int64(p.int0("end_time")))
 		if endTS == 0 {
 			endTS = startTS
 		}

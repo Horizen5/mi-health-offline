@@ -38,8 +38,16 @@ export function ReadManifest() {
   return window['go']['main']['App']['ReadManifest']();
 }
 
+export function StartSyncAsync(arg1) {
+  return window['go']['main']['App']['StartSyncAsync'](arg1);
+}
+
 export function SyncHealthData(arg1) {
   return window['go']['main']['App']['SyncHealthData'](arg1);
+}
+
+export function SyncState() {
+  return window['go']['main']['App']['SyncState']();
 }
 
 export function UIAutoTest() {

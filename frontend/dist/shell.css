@@ -38,6 +38,32 @@ body > main { padding-bottom: 84px; }
 .acct .dotx { width: 6px; height: 6px; border-radius: 50%; background: var(--mut); flex: 0 0 auto; margin-left: 3px; }
 .acct.on .dotx { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 16%, transparent); }
 
+/* 后台同步：绿点呼吸 + 细进度条，弹窗关掉后进度就在这里看 */
+.acct.sync { border-color: color-mix(in srgb, var(--ok) 34%, var(--ctl-bd)); }
+.acct.sync .dotx {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent);
+  animation: acctPulse 1.4s ease-in-out infinite;
+}
+@keyframes acctPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .45; transform: scale(.78); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .acct.sync .dotx { animation: none; }
+}
+.acctprog {
+  width: 44px; height: 3px; flex: 0 0 auto; margin-left: 2px;
+  border-radius: 999px; overflow: hidden;
+  background: color-mix(in srgb, var(--ok) 18%, transparent);
+}
+.acctprog i {
+  display: block; height: 100%; width: 0;
+  border-radius: 999px; background: var(--ok);
+  transition: width .45s cubic-bezier(.3, .9, .4, 1);
+}
+.acct .t2 { font-variant-numeric: tabular-nums; }
+
 /* ------------------------------------------------------------ 遮罩 */
 .loginfol {
   position: fixed; inset: 0; z-index: 90;
@@ -179,7 +205,14 @@ html[data-theme="dark"] .loginbox {
   background: var(--panel2);
   border: 1px solid var(--ctl-bd); border-radius: 14px;
 }
-.lgacct img { width: 36px; height: 36px; border-radius: 10px; flex: 0 0 auto; display: block; }
+/* 账号卡用小米账号的人形头像，不再重复放第二枚橙色圆环 App 图标 */
+.lgav {
+  width: 36px; height: 36px; border-radius: 50%; flex: 0 0 auto;
+  overflow: hidden; display: block;
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.lgav img { width: 100%; height: 100%; display: block; object-fit: cover; }
+html[data-theme="dark"] .lgav img { filter: brightness(.84); }
 .lgacctxt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .lgacctxt b { font-size: 13px; font-weight: 600; letter-spacing: -.01em; word-break: break-all; }
 .lgacctxt span { font-size: 11.5px; color: var(--mut); }

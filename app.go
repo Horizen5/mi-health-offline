@@ -47,6 +47,18 @@ type QRInfo struct {
 	ExpiresIn int    `json:"expires_in"`
 }
 
+// SyncState 后台同步状态：弹窗关了以后，左下角账号栏靠它显示进度。
+type SyncState struct {
+	Running   bool   `json:"running"`
+	Percent   int    `json:"percent"`
+	Stage     string `json:"stage"`
+	OK        bool   `json:"ok"`
+	Err       string `json:"err"`
+	Days      int    `json:"days"`
+	StartedAt string `json:"started_at"`
+	LastSync  string `json:"last_sync"`
+}
+
 // LoginState 扫码状态。
 type LoginState struct {
 	Status   string `json:"status"`
@@ -68,6 +80,7 @@ type App struct {
 	sess       *mifit.Session
 	cfg        *mifit.StoredConfig
 	syncing    bool
+	state      SyncState
 	exchanging bool
 	lastSync   string
 	imported   dash.ImportResult
@@ -101,6 +114,10 @@ func (a *App) startup(ctx context.Context) {
 		a.log("warn", "尚未导入任何本地数据，看板将显示空态；可在左下角登录并同步")
 	}
 
+	// 清掉历史遗留的 1970 脏数据（时间戳单位错误那批），再用本地 synced_data 补回正确值。
+	// 清理本身很快（只动 exe 同级那份几百 KB ~ 几 MB 的小库），补数据放到后台。
+	a.repairLegacyDates()
+
 	sess, cfg, err := mifit.LoadConfig()
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -120,6 +137,55 @@ func (a *App) startup(ctx context.Context) {
 		a.lastSync = ms.SyncedAt
 		a.log("info", "上次同步时间：%s", ms.SyncedAt)
 	}
+}
+
+// repairLegacyDates 启动时清掉 date < 2015-01-01 的异常记录，并在后台把
+// synced_data/*.json 重新导入一次，让这些天的数据用正确的时间戳补回来。
+func (a *App) repairLegacyDates() {
+	dbPath := filepath.Join(mifit.AppDir(), "health.db")
+	purged, err := dash.CleanupDB(dbPath)
+	if err != nil {
+		a.log("warn", "清理历史脏数据失败：%v", err)
+		return
+	}
+	total := purged["daily_summary"] + purged["vital_samples"] + purged["sleep_stages"] + purged["workout_records"]
+	if total == 0 {
+		return
+	}
+	a.log("ok", "已清理 %d 条 1970 异常记录（采样 %d / 日汇总 %d / 睡眠 %d / 运动 %d）",
+		total, purged["vital_samples"], purged["daily_summary"], purged["sleep_stages"], purged["workout_records"])
+
+	if st := a.store; st != nil {
+		st.RefreshMeta()
+	}
+	// 补数据：只在本地已有同步结果时做，且不阻塞窗口显示
+	go func() {
+		if _, err := os.Stat(filepath.Join(mifit.DataDir(), "manifest.json")); err != nil {
+			return
+		}
+		imp, err := dash.ImportSynced(mifit.DataDir(), dbPath)
+		if err != nil {
+			a.log("warn", "修复历史数据失败：%v", err)
+			return
+		}
+		a.log("ok", "已按正确时间戳回填：日汇总 %d / 采样 %d / 睡眠 %d / 运动 %d",
+			imp.Daily, imp.Vital, imp.Sleep, imp.Workouts)
+		a.mu.Lock()
+		st := a.store
+		a.mu.Unlock()
+		if st != nil {
+			if err := st.Reload(dbPath); err != nil {
+				a.log("warn", "重新加载看板库失败：%v", err)
+				return
+			}
+		}
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "app:data-updated", map[string]any{
+				"daily": imp.Daily, "vital": imp.Vital, "sleep": imp.Sleep, "workouts": imp.Workouts,
+				"reason": "repair",
+			})
+		}
+	}()
 }
 
 // openStore 打开看板库并挂上 API。
@@ -234,11 +300,8 @@ func (a *App) AppStatus() AppStatus {
 	}
 	if st != nil {
 		out.DBPath = st.Path()
-		if h := st.Health(); h != nil {
-			if rows, ok := h["rows"].(int64); ok {
-				out.DBRows = rows
-			}
-		}
+		// 只读缓存的计数，绝不在这里触发全表扫描（左下角状态栏每秒都要读）
+		out.DBRows = st.RowCount()
 	}
 	return out
 }
@@ -375,7 +438,7 @@ func (a *App) finishLogin(qr *mifit.QRLoginSession) error {
 	return nil
 }
 
-// SyncHealthData 拉取最近 days 天的健康数据，写入 synced_data/ 后导入 health.db。
+// SyncHealthData 拉取最近 days 天的健康数据（阻塞版，供 /api/sync 与自检使用）。
 func (a *App) SyncHealthData(days int) (mifit.SyncResult, error) {
 	a.mu.Lock()
 	if a.syncing {
@@ -383,25 +446,89 @@ func (a *App) SyncHealthData(days int) (mifit.SyncResult, error) {
 		return mifit.SyncResult{}, fmt.Errorf("同步正在进行中")
 	}
 	sess := a.sess
-	a.syncing = true
-	a.mu.Unlock()
-
-	defer func() {
-		a.mu.Lock()
-		a.syncing = false
-		a.mu.Unlock()
-	}()
-
 	if sess == nil {
+		a.mu.Unlock()
 		a.log("error", "尚未登录，无法同步")
 		return mifit.SyncResult{}, fmt.Errorf("尚未登录，请先扫码登录")
 	}
+	a.syncing = true
+	a.state = SyncState{Running: true, Percent: 1, Stage: "正在启动同步…", Days: days,
+		StartedAt: time.Now().Format(time.RFC3339), LastSync: a.lastSync}
+	a.mu.Unlock()
+	return a.runSync(sess, days)
+}
+
+// StartSyncAsync 启动后台同步并立刻返回：弹窗可以马上关掉，进度靠 SyncState 轮询。
+func (a *App) StartSyncAsync(days int) (SyncState, error) {
+	if days < 0 {
+		days = 0
+	}
+	a.mu.Lock()
+	if a.syncing {
+		st := a.state
+		a.mu.Unlock()
+		return st, nil
+	}
+	sess := a.sess
+	if sess == nil {
+		a.mu.Unlock()
+		return SyncState{}, fmt.Errorf("尚未登录，请先扫码登录")
+	}
+	a.syncing = true
+	a.state = SyncState{Running: true, Percent: 1, Stage: "正在启动同步…", Days: days,
+		StartedAt: time.Now().Format(time.RFC3339), LastSync: a.lastSync}
+	st := a.state
+	a.mu.Unlock()
+
+	go func() {
+		if _, err := a.runSync(sess, days); err != nil {
+			a.log("error", "同步失败：%v", err)
+		}
+	}()
+	return st, nil
+}
+
+// SyncState 当前后台同步状态（前端 600ms 轮询一次）。
+func (a *App) SyncState() SyncState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st := a.state
+	st.LastSync = a.lastSync
+	return st
+}
+
+func (a *App) progress(pct int, stage string) {
+	if pct < 1 {
+		pct = 1
+	}
+	if pct > 99 {
+		pct = 99
+	}
+	a.mu.Lock()
+	a.state.Running = true
+	a.state.Percent = pct
+	a.state.Stage = stage
+	st := a.state
+	a.mu.Unlock()
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "app:sync-progress", st)
+	}
+}
+
+// runSync 真正的同步执行体：拉取 → 落盘 → 导入 → 重载看板库 → 广播完成。
+func (a *App) runSync(sess *mifit.Session, days int) (mifit.SyncResult, error) {
+	defer func() {
+		a.mu.Lock()
+		a.syncing = false
+		a.state.Running = false
+		a.mu.Unlock()
+	}()
 	if days <= 0 {
 		days = 365
 	}
 
 	a.log("info", "开始同步最近 %d 天数据…", days)
-	res := mifit.RunSync(sess, days, a.log)
+	res := mifit.RunSync(sess, days, a.log, a.progress)
 
 	a.mu.Lock()
 	a.lastSync = res.FinishedAt
@@ -412,6 +539,7 @@ func (a *App) SyncHealthData(days int) (mifit.SyncResult, error) {
 	}
 
 	// 把刚落盘的 JSON 汇总进看板库，界面会立刻刷出真实数据
+	a.progress(92, "正在写入看板数据库…")
 	dbPath := filepath.Join(mifit.AppDir(), "health.db")
 	imp, err := dash.ImportSynced(mifit.DataDir(), dbPath)
 	if err != nil {
@@ -433,6 +561,18 @@ func (a *App) SyncHealthData(days int) (mifit.SyncResult, error) {
 				"daily": imp.Daily, "vital": imp.Vital, "sleep": imp.Sleep, "workouts": imp.Workouts,
 			})
 		}
+	}
+
+	a.mu.Lock()
+	a.state.Percent = 100
+	a.state.Stage = "同步完成"
+	a.state.OK = len(res.Errors) == 0
+	a.state.Running = false
+	a.state.LastSync = res.FinishedAt
+	st := a.state
+	a.mu.Unlock()
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "app:sync-done", st)
 	}
 	return res, nil
 }

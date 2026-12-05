@@ -86,6 +86,32 @@ export namespace main {
 	        this.expires_in = source["expires_in"];
 	    }
 	}
+	export class SyncState {
+	    running: boolean;
+	    percent: number;
+	    stage: string;
+	    ok: boolean;
+	    err: string;
+	    days: number;
+	    started_at: string;
+	    last_sync: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.running = source["running"];
+	        this.percent = source["percent"];
+	        this.stage = source["stage"];
+	        this.ok = source["ok"];
+	        this.err = source["err"];
+	        this.days = source["days"];
+	        this.started_at = source["started_at"];
+	        this.last_sync = source["last_sync"];
+	    }
+	}
 
 }
 

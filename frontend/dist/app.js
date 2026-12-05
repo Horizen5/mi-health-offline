@@ -901,11 +901,23 @@ async function initCalendar() {
   const years = [...new Set(CAL.months.map((x) => x.slice(0, 4)))];
   $('calYear').innerHTML = years.map((y) => `<option value="${y}">${y}年</option>`).join('');
   $('calMonth').innerHTML = Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}">${i + 1}月</option>`).join('');
+  if (window.CSelect) {
+    window.CSelect.enhance($('calYear'));
+    window.CSelect.enhance($('calMonth'));
+  }
 
   $('calYear').onchange = (e) => calPickYM(+e.target.value, +$('calMonth').value);
   $('calMonth').onchange = (e) => calPickYM(+$('calYear').value, +e.target.value);
   $('calPrev').onclick = () => calStep(-1);
   $('calNext').onclick = () => calStep(1);
+  $('btnCal').onclick = calToggle;
+  $('btnCalClose').onclick = calClose;
+  $('btnCalToday').onclick = goLatest;
+  $('btnToday').onclick = goLatest;
+
+  /* 以下监听只在首次绑定，同步完成后重算索引时不能重复注册 */
+  if (CAL.bound) return;
+  CAL.bound = true;
 
   /* 滚动时反向同步下拉框（节流到一帧一次） */
   let raf = 0;
@@ -913,11 +925,6 @@ async function initCalendar() {
     if (raf) return;
     raf = requestAnimationFrame(() => { raf = 0; calSyncFromScroll(); });
   }, { passive: true });
-
-  $('btnCal').onclick = calToggle;
-  $('btnCalClose').onclick = calClose;
-  $('btnCalToday').onclick = goLatest;
-  $('btnToday').onclick = goLatest;
 
   $('calFold').addEventListener('mousedown', (e) => {
     if (!e.target.closest('.calpanel')) calClose();
@@ -973,7 +980,7 @@ async function loadAll() {
     if (seq !== loadSeq) return;
     $('txtSrc').textContent = '后端未连接';
     $('dotSrc').className = 'dot err';
-    toast(`数据加载失败：${e.message}<br/>请确认本地服务 <b>127.0.0.1:8567</b> 还在运行`);
+    toast(`数据加载失败：${e.message}<br/>本地数据服务没有响应，稍等片刻再试`);
     return;
   }
   if (seq !== loadSeq) return;      // 期间又切了日期，丢弃这批
@@ -1051,6 +1058,14 @@ async function init() {
   }
   $('date').innerHTML = STATE.dates.map((x) => `<option value="${x}"${x === STATE.date ? ' selected' : ''}>${x}</option>`).join('');
 
+  /* 原生 <select> 全部换成自定义圆角浮层（保留 value / change 语义） */
+  const CS = window.CSelect;
+  if (CS) {
+    CS.enhance($('date'));
+    CS.enhance($('range'));
+    CS.enhance($('sportType'), { cls: 'csinline' });
+  }
+
   /* 历史数据日历索引（失败不影响主看板） */
   try {
     await initCalendar();
@@ -1085,12 +1100,34 @@ async function init() {
 
   await loadAll();
 
+  /* 20MB 的 MiSansVF 放到首屏之后：系统已经装了 MiSans 就一步都不走，
+     没装才在后台把内嵌字体注册进来，主线程不会为它卡住首帧。 */
+  setTimeout(loadBundledFont, 900);
+
   /* 深链接：?cal=1 直接展开日历，可配 &view=week|month 与 &date=YYYY-MM-DD */
   const qp = new URLSearchParams(location.search);
   if (qp.get('cal') === '1') {
     setCalView(qp.get('view') || 'day');
     calOpen();
   }
+}
+
+/* 内嵌 MiSans：等首屏画完再注册，避免 20MB 字体拖慢启动 */
+let fontTried = false;
+function loadBundledFont() {
+  if (fontTried) return;
+  fontTried = true;
+  try {
+    if (!window.FontFace || !document.fonts) return;
+    if (document.fonts.check('14px "MiSans"')) return;   // 系统已有，白拿
+    const ff = new FontFace('MiSans', 'url(./assets/fonts/MiSansVF.ttf)', {
+      weight: '100 900', style: 'normal', display: 'swap',
+    });
+    ff.load().then((f) => {
+      document.fonts.add(f);
+      if (CAL.open) calJumpTo(CAL.cursor);   // 字体换了行高会变，日历重新落位
+    }).catch(() => {});
+  } catch (e) { /* 字体失败不影响任何功能 */ }
 }
 
 init().catch((e) => {
@@ -1101,8 +1138,36 @@ init().catch((e) => {
 
 /* ------------------------------------------------------------ 桌面壳层桥接
    登录弹窗同步完成后要能刷新看板；壳层不直接碰模块内部函数。 */
+
+/* 后台同步完成：重取元信息（日期列表可能变长）→ 重建日历索引 → 跳到最新一天。
+   不用整页 reload，省掉重解析字体和图表的一两秒。 */
+async function refreshAfterSync() {
+  let h;
+  try {
+    h = await api('/api/health');
+  } catch (e) {
+    return loadAll();
+  }
+  STATE.dates = (h.dates || []).slice();
+  STATE.defaultDate = h.default_date;
+  $('txtSrc').textContent = `本地数据 · ${num(h.rows)} 条`;
+  $('footRows').textContent = `最新采样 ${h.latest_vital_date} · 最新日汇总 ${h.latest_daily_date}`;
+
+  const sel = $('date');
+  const keep = STATE.date;
+  sel.innerHTML = STATE.dates.map((x) => `<option value="${x}"${x === keep ? ' selected' : ''}>${x}</option>`).join('');
+  if (window.CSelect) window.CSelect.refresh(sel);
+
+  try { await initCalendar(); } catch (e) { /* 日历失败不影响主表 */ }
+
+  const target = h.default_date || keep;
+  if (target && target !== keep) return goToDate(target, { from: 'sync' });
+  return loadAll();
+}
+
 window.__dash = {
   reload: () => loadAll(),
   latest: () => goLatest(),
+  refreshAll: () => refreshAfterSync(),
   toast,
 };

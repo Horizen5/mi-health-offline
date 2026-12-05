@@ -1,17 +1,17 @@
 {
 	"fixed": {
-		"file_version": "1.2.0.0",
-		"product_version": "1.2.0.0"
+		"file_version": "1.3.0.0",
+		"product_version": "1.3.0.0"
 	},
 	"info": {
 		"0409": {
-			"ProductVersion": "1.2.0",
-			"FileVersion": "1.2.0",
+			"ProductVersion": "1.3.0",
+			"FileVersion": "1.3.0",
 			"CompanyName": "{{.Info.CompanyName}}",
-			"FileDescription": "小米运动健康扫码同步",
+			"FileDescription": "小米运动健康离线版",
 			"LegalCopyright": "{{.Info.Copyright}}",
-			"ProductName": "小米运动健康扫码同步",
-			"Comments": "Mi Fitness QR login + cloud sync"
+			"ProductName": "小米运动健康离线版",
+			"Comments": "Mi Fitness dashboard + QR login + cloud sync"
 		}
 	}
 }

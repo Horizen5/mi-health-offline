@@ -40,8 +40,13 @@ func i64OrNil(v sql.NullInt64) any {
 }
 
 // Health 对应 GET /api/health。
+// 全表计数在这里才真正去算（前端渲染完成后异步请求），并缓存给后续调用。
 func (s *Store) Health() map[string]any {
 	m := s.getMeta()
+	counts, rows := s.EnsureCounts()
+	if m.Rows < rows {
+		m.Rows = rows
+	}
 	dates := make([]string, 0, len(m.Dates))
 	for i := len(m.Dates) - 1; i >= 0; i-- { // 新 -> 旧
 		dates = append(dates, m.Dates[i])
@@ -54,8 +59,8 @@ func (s *Store) Health() map[string]any {
 		"db":                m.DBPath,
 		"db_name":           m.DBName,
 		"db_size":           m.DBSize,
-		"rows":              m.Rows,
-		"counts":            m.Counts,
+		"rows":              rows,
+		"counts":            counts,
 		"host":              "wails (in-process, no network)",
 		"cuser_id":          m.UserID,
 		"latest_daily_date": m.LatestDaily,
@@ -390,7 +395,7 @@ func (s *Store) SeriesSleep(date string, n int) map[string]any {
 	}
 	dates := []string{}
 	if rows, err := s.conn().Query(`SELECT DISTINCT date FROM sleep_stages
-		WHERE date <= ? ORDER BY date DESC LIMIT ?`, d, n); err == nil {
+		WHERE date >= ? AND date <= ? ORDER BY date DESC LIMIT ?`, minValidDate, d, n); err == nil {
 		for rows.Next() {
 			var x string
 			if rows.Scan(&x) == nil {

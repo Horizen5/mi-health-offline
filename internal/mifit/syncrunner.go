@@ -51,8 +51,12 @@ func requestZone(region string) *time.Location {
 	return time.UTC
 }
 
+// ProgressFunc 同步进度回调：pct 0~100，msg 为当前阶段的人话描述。
+type ProgressFunc func(pct int, msg string)
+
 // RunSync 按时间窗口拉取全部数据域并落盘到 synced_data/。
-func RunSync(s *Session, days int, logf func(level, format string, args ...any)) SyncResult {
+// progress 可为 nil；它在同步 goroutine 里被调用，用于驱动左下角的后台进度。
+func RunSync(s *Session, days int, logf func(level, format string, args ...any), progress ProgressFunc) SyncResult {
 	if days < 1 {
 		days = 7
 	}
@@ -62,6 +66,10 @@ func RunSync(s *Session, days int, logf func(level, format string, args ...any))
 	if logf == nil {
 		logf = func(string, string, ...any) {}
 	}
+	if progress == nil {
+		progress = func(int, string) {}
+	}
+	progress(2, "正在连接小米云端…")
 
 	started := time.Now()
 	loc := requestZone(s.Region)
@@ -118,7 +126,9 @@ func RunSync(s *Session, days int, logf func(level, format string, args ...any))
 	}
 
 	gathered := map[string][]vmap{}
-	for _, src := range HealthSources {
+	total := len(HealthSources)
+	for i, src := range HealthSources {
+		progress(5+66*i/total, "正在拉取"+src.Label+"…")
 		// steps / calories 汇总进同一个日表，日志里合并提示
 		items, err := fetch(src.Key)
 		if err != nil {
@@ -140,6 +150,7 @@ func RunSync(s *Session, days int, logf func(level, format string, args ...any))
 	}
 
 	// 运动记录
+	progress(73, "正在拉取运动记录…")
 	sports, err := s.FetchSportRecords(win.StartTS, win.EndTS, nil)
 	if err != nil {
 		msg := fmt.Sprintf("运动记录拉取失败：%v", err)
@@ -154,6 +165,7 @@ func RunSync(s *Session, days int, logf func(level, format string, args ...any))
 	}
 
 	// ---------------- 生成清洗后的数据文件 ----------------
+	progress(78, "正在整理数据文件…")
 	addFile := func(fileName, typ string, records any, count int, key string) {
 		info, err := writeDataset(dir, fileName, typ, records, count)
 		if err != nil {
@@ -223,6 +235,7 @@ func RunSync(s *Session, days int, logf func(level, format string, args ...any))
 	if _, err := writeJSON(dir, "manifest.json", man); err != nil {
 		logf("warn", "写入 manifest.json 失败: %v", err)
 	}
+	progress(88, "正在写入看板数据库…")
 
 	if res.OK {
 		logf("ok", "同步完成：%d 个数据文件，用时 %.1fs", len(res.Files), float64(res.ElapsedMS)/1000)

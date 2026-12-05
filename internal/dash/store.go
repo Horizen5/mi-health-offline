@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS workout_records (
 CREATE TABLE IF NOT EXISTS etl_meta (key TEXT PRIMARY KEY, value TEXT);
 `
 
-// Meta 库规模与可用日期索引（启动时算一次）。
+// Meta 库规模与可用日期索引（启动时只算轻量部分，全表计数留给首次接口调用）。
 type Meta struct {
 	Counts      map[string]int64
 	Rows        int64
@@ -78,6 +78,15 @@ type Meta struct {
 	UserID      string
 }
 
+// countCache 全表计数只算一次：vital_samples 有上百万行，纯 Go 驱动扫一遍要几百毫秒，
+// 绝不能放在窗口创建之前。
+type countCache struct {
+	mu     sync.Mutex
+	done   bool
+	rows   int64
+	counts map[string]int64
+}
+
 // Store 一个只读看板库。
 type Store struct {
 	mu    sync.RWMutex
@@ -86,6 +95,7 @@ type Store struct {
 	empty bool
 	meta  *Meta
 	cal   *calIndex
+	cc    *countCache
 }
 
 type calSlot struct {
@@ -127,8 +137,12 @@ func ResolveDBPath(exeDir string) string {
 }
 
 // Open 打开看板库；path 为空时用内存库（空态）。
+//
+// 注意：这里只做「打开 + 轻量元信息」，不做任何全表 COUNT(*) 或
+// vital_samples 聚合扫描——窗口要第一时间弹出来，重活留给窗口渲染完成后的
+// 前端异步请求（见 ensureCounts）。
 func Open(path string) (*Store, error) {
-	s := &Store{path: path}
+	s := &Store{path: path, cc: &countCache{}}
 	if path == "" {
 		s.empty = true
 		db, err := sql.Open("sqlite", "file::memory:?cache=shared")
@@ -174,7 +188,7 @@ func (s *Store) Reload(path string) error {
 	s.mu.Lock()
 	old := s.db
 	s.db, s.path, s.empty = fresh.db, fresh.path, fresh.empty
-	s.meta, s.cal = fresh.meta, fresh.cal
+	s.meta, s.cal, s.cc = fresh.meta, fresh.cal, &countCache{}
 	s.mu.Unlock()
 	if old != nil {
 		old.Close()
@@ -249,57 +263,32 @@ func (s *Store) PickDate(d string) string {
 
 // ---------------------------------------------------------------- 元信息
 
+// refreshMeta 只查 daily_summary（不足两千行，耗时 < 1ms）。
+// 早期版本在这里 DISTINCT 扫 vital_samples 并做四次全表 COUNT(*)，200 多万行
+// 要几百毫秒，直接拖死了窗口首屏。
 func (s *Store) refreshMeta() {
 	m := &Meta{Counts: map[string]int64{}}
 	db := s.conn()
-	for _, t := range []string{"daily_summary", "vital_samples", "sleep_stages", "workout_records"} {
-		var n int64
-		_ = db.QueryRow("SELECT COUNT(*) FROM " + t).Scan(&n)
-		m.Counts[t] = n
-		m.Rows += n
-	}
-	_ = db.QueryRow("SELECT COALESCE(MAX(date),'') FROM daily_summary").Scan(&m.LatestDaily)
-	_ = db.QueryRow("SELECT COALESCE(MAX(date),'') FROM vital_samples").Scan(&m.LatestVital)
-	_ = db.QueryRow("SELECT COALESCE(MAX(date),'') FROM sleep_stages").Scan(&m.LatestSleep)
 
 	avail := []string{}
-	rows, err := db.Query(`SELECT DISTINCT v.date FROM vital_samples v
-		WHERE EXISTS (SELECT 1 FROM daily_summary d WHERE d.date = v.date)
-		ORDER BY v.date DESC LIMIT 900`)
-	if err == nil {
-		defer rows.Close()
+	if rows, err := db.Query(`SELECT date FROM daily_summary WHERE date >= ?
+		ORDER BY date DESC LIMIT 900`, minValidDate); err == nil {
 		for rows.Next() {
 			var d string
 			if rows.Scan(&d) == nil {
 				avail = append(avail, d)
 			}
 		}
+		rows.Close()
 	}
-	if len(avail) == 0 {
-		if rs, err2 := db.Query("SELECT date FROM daily_summary ORDER BY date DESC LIMIT 240"); err2 == nil {
-			defer rs.Close()
-			for rs.Next() {
-				var d string
-				if rs.Scan(&d) == nil {
-					avail = append(avail, d)
-				}
-			}
-		}
-	}
-	if m.LatestDaily != "" {
-		found := false
-		for _, d := range avail {
-			if d == m.LatestDaily {
-				found = true
-				break
-			}
-		}
-		if !found {
-			avail = append(avail, m.LatestDaily)
-		}
-	}
+	_ = db.QueryRow(`SELECT COALESCE(MAX(date),'') FROM daily_summary WHERE date >= ?`, minValidDate).Scan(&m.LatestDaily)
+	_ = db.QueryRow(`SELECT COALESCE(MAX(date),'') FROM daily_summary
+		WHERE date >= ? AND (sleep_total_min IS NOT NULL OR sleep_score IS NOT NULL)`, minValidDate).Scan(&m.LatestSleep)
+	_ = db.QueryRow(`SELECT COALESCE(MAX(date),'') FROM daily_summary
+		WHERE date >= ? AND (avg_hr IS NOT NULL OR rest_hr IS NOT NULL
+			OR spo2_avg IS NOT NULL OR stress_avg IS NOT NULL)`, minValidDate).Scan(&m.LatestVital)
 
-	// 空库也给一个“今天”，让下拉框和看板骨架都有落点
+	// 空库也给一个「今天」，让下拉框和看板骨架都有落点
 	if len(avail) == 0 {
 		avail = []string{todayStr()}
 		m.DefaultDate = avail[0]
@@ -309,10 +298,13 @@ func (s *Store) refreshMeta() {
 		if m.DefaultDate == "" {
 			m.DefaultDate = m.LatestDaily
 		}
+		if m.DefaultDate == "" {
+			m.DefaultDate = avail[len(avail)-1]
+		}
 	}
 	m.Dates = avail
 
-	_ = db.QueryRow("SELECT COALESCE(sid,'') FROM vital_samples WHERE sid IS NOT NULL LIMIT 1").Scan(&m.UserID)
+	_ = db.QueryRow(`SELECT COALESCE(value,'') FROM etl_meta WHERE key='cuser_id'`).Scan(&m.UserID)
 	m.DBPath = s.path
 	if s.path != "" {
 		m.DBName = filepath.Base(s.path)
@@ -320,9 +312,44 @@ func (s *Store) refreshMeta() {
 			m.DBSize = st.Size()
 		}
 	}
+	if rows := s.RowCount(); rows > 0 { // 已算过就直接带上，绝不在这里触发扫描
+		m.Rows = rows
+	}
 	s.mu.Lock()
 	s.meta = m
 	s.mu.Unlock()
+}
+
+// counts 返回各表行数（只算一次）。首次调用会扫全表，必须等窗口渲染完之后
+// 由前端异步请求触发，绝不能在 startup 里调用。
+func (s *Store) counts() (map[string]int64, int64) {
+	s.cc.mu.Lock()
+	defer s.cc.mu.Unlock()
+	if s.cc.done {
+		return s.cc.counts, s.cc.rows
+	}
+	db := s.conn()
+	c := map[string]int64{}
+	var rows int64
+	for _, t := range []string{"daily_summary", "vital_samples", "sleep_stages", "workout_records"} {
+		var n int64
+		if err := db.QueryRow("SELECT COUNT(*) FROM " + t).Scan(&n); err == nil {
+			c[t] = n
+			rows += n
+		}
+	}
+	s.cc.done, s.cc.counts, s.cc.rows = true, c, rows
+	return c, rows
+}
+
+// EnsureCounts 供 Health 使用：返回（并缓存）全表计数。
+func (s *Store) EnsureCounts() (map[string]int64, int64) { return s.counts() }
+
+// RowCount 只读缓存，绝不触发扫描（左下角状态栏用）。
+func (s *Store) RowCount() int64 {
+	s.cc.mu.Lock()
+	defer s.cc.mu.Unlock()
+	return s.cc.rows
 }
 
 // RefreshMeta 强制重算元信息（同步导入后）。
@@ -331,6 +358,8 @@ func (s *Store) RefreshMeta() {
 	s.buildCalendar()
 }
 
+// buildCalendar 日历索引同样只扫 daily_summary + workout_records（都很小）。
+// 「那天有没有体征采样」用日汇总里的聚合列推断，避免 GROUP BY vital_samples。
 func (s *Store) buildCalendar() {
 	idx := &calIndex{Dates: map[string]*calSlot{}}
 	db := s.conn()
@@ -342,43 +371,29 @@ func (s *Store) buildCalendar() {
 		}
 		return e
 	}
-	if rows, err := db.Query("SELECT date, COALESCE(steps,0), COALESCE(sleep_total_min,0) FROM daily_summary"); err == nil {
+	q := `SELECT date, COALESCE(steps,0), COALESCE(sleep_total_min,0),
+		CASE WHEN avg_hr IS NOT NULL OR rest_hr IS NOT NULL OR max_hr IS NOT NULL
+			OR spo2_avg IS NOT NULL OR stress_avg IS NOT NULL THEN 1 ELSE 0 END,
+		CASE WHEN sleep_total_min IS NOT NULL OR sleep_score IS NOT NULL THEN 1 ELSE 0 END
+		FROM daily_summary WHERE date >= ?`
+	if rows, err := db.Query(q, minValidDate); err == nil {
 		for rows.Next() {
 			var d string
 			var steps, sleepMin float64
-			if rows.Scan(&d, &steps, &sleepMin) == nil {
+			var hasVital, hasSleep int
+			if rows.Scan(&d, &steps, &sleepMin, &hasVital, &hasSleep) == nil {
 				e := slot(d)
 				e.Steps = int64(steps)
 				e.SleepMin = int64(math.Round(sleepMin))
+				e.HasVital = hasVital == 1
 			}
 		}
 		rows.Close()
 	}
-	if rows, err := db.Query("SELECT date, COUNT(*) FROM vital_samples GROUP BY date"); err == nil {
+	if rows, err := db.Query(`SELECT DISTINCT date FROM workout_records WHERE date >= ?`, minValidDate); err == nil {
 		for rows.Next() {
 			var d string
-			var n int64
-			if rows.Scan(&d, &n) == nil {
-				slot(d).HasVital = true
-			}
-		}
-		rows.Close()
-	}
-	if rows, err := db.Query("SELECT date, COUNT(*) FROM sleep_stages GROUP BY date"); err == nil {
-		for rows.Next() {
-			var d string
-			var n int64
-			if rows.Scan(&d, &n) == nil {
-				slot(d)
-			}
-		}
-		rows.Close()
-	}
-	if rows, err := db.Query("SELECT date, COUNT(*) FROM workout_records GROUP BY date"); err == nil {
-		for rows.Next() {
-			var d string
-			var n int64
-			if rows.Scan(&d, &n) == nil {
+			if rows.Scan(&d) == nil {
 				slot(d).HasWorkout = true
 			}
 		}

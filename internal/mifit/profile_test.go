@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// 真实响应样本（已脱敏不了，本来就是公开的账号卡片）。
+// 响应结构样本：昵称、userId 与头像路径均为占位值，只保留真实响应的形状。
 const usersCardSample = `{"result":"ok","code":0,"data":{"list":[{"miliaoNick":"示例用户","miliaoIcon":"https://cdn.cnbj1.fds.api.mi-img.com/user-avatar/000000000000/000000000000.jpg","aliasNick":"Mi_1000000001","userId":1000000001}]},"description":"成功"}`
 
 func TestParseUsersCard(t *testing.T) {
@@ -75,7 +75,7 @@ func TestLiveUsersCard(t *testing.T) {
 	}
 	uid := os.Getenv("LIVE_UID")
 	if uid == "" {
-		uid = "1000000001"
+		t.Skip("需要 LIVE_UID=<你的用户 ID>")
 	}
 	nick, icon, err := FetchUsersCard(uid)
 	if err != nil {

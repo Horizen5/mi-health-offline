@@ -136,29 +136,6 @@ type calIndex struct {
 	BuiltAt    string
 }
 
-// ResolveDBPath 按优先级找库；都找不到返回空串。
-// 环境变量 MI_HEALTH_DB 可显式指定（与 web_preview/local_server.py 同名同义），
-// 指定了但不存在时按空态处理，便于验证无数据时的界面。
-func ResolveDBPath(exeDir string) string {
-	if p := os.Getenv("MI_HEALTH_DB"); p != "" {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() > 0 {
-			return p
-		}
-		return ""
-	}
-	cands := []string{
-		filepath.Join(exeDir, "health.db"),
-		filepath.Join(exeDir, "synced_data", "health.db"),
-		`<自定义库路径>`,
-	}
-	for _, p := range cands {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() > 0 {
-			return p
-		}
-	}
-	return ""
-}
-
 // Open 打开看板库；path 为空时用内存库（空态）。
 //
 // 注意：这里只做「打开 + 轻量元信息」，不做任何全表 COUNT(*) 或

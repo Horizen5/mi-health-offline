@@ -16,12 +16,23 @@ body > main { padding-bottom: 84px; }
    底部那行趋势图的右下角也一直被挡着。现在收进顶栏右侧，与其它控件同高。 */
 body > main { padding-bottom: 16px; }
 
+/* 设置按钮：36×36 正方形，与日历 / 主题按钮同尺寸同圆角。
+   原来只写了 width / padding，按钮还带着 UA 的默认内边距与行高，
+   齿轮 SVG 被顶到右下角、边缘还被压出锯齿。这里把盒模型和居中一起锁死。 */
 .ctl > .setbtn {
-  width: 36px; min-width: 36px; padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  padding: 0;
+  line-height: 0;
+  border-radius: 10px;
   color: var(--fg2);
 }
 .setbtn svg {
-  width: 18px; height: 18px; display: block;
+  width: 17px; height: 17px; display: block; flex-shrink: 0;
   transition: transform .18s ease;
   transform-origin: 50% 50%;
 }

@@ -330,12 +330,61 @@ function renderBars(id, items, o = {}) {
   const vals = items.map((x) => x.steps || 0);
   const avg = Math.round(vals.reduce((a, c) => a + c, 0) / vals.length);
   const base = o.base || C.step;
-  // 近 14 天用「高于/低于日均」双色，步数图统一绿色；统一成数组方便逐柱着色
-  const baseArr = o.perBar ? vals.map((v) => (v >= avg ? base : CSS('--bd'))) : vals.map(() => base);
+  /* 着色只看「这天有没有记录」：有步数一律小米绿，和左边那张步数图同色；
+     步数为 0（未佩戴 / 无数据）才给浅灰占位。
+     原来近 14 天按「高于 / 低于日均」分双色，2230 与 2350 两根柱几乎一样高
+     却一灰一绿，看着像数据错了，日均线比染色更能说明达标与否。 */
+  const zero = CSS('--bd');
+  const baseArr = vals.map((v) => (v > 0 ? base : zero));
   const hot = shift(base, -0.18);   // 悬停：实心主色加深，灰柱也能被点亮
+
+  /* 日均参考线：4px/4px 浅灰虚线 + 右端上方一行小字。
+     自己画而不是塞 annotation 依赖，也不写进 data ——
+     它不参与命中测试，点柱子、悬停气泡都不受影响。 */
+  const avgLine = o.showAvg ? {
+    id: 'avgLine',
+    afterDatasetsDraw(chart) {
+      const { ctx, chartArea, scales } = chart;
+      if (!chartArea || !avg) return;
+      const y = scales.y.getPixelForValue(avg);
+      if (!(y > chartArea.top + 1 && y < chartArea.bottom)) return;
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = CSS('--mut');
+      ctx.globalAlpha = 0.45;
+      ctx.beginPath();
+      ctx.moveTo(chartArea.left, y);
+      ctx.lineTo(chartArea.right, y);
+      ctx.stroke();
+      ctx.restore();
+
+      /* 小字压在虚线右端上方、右对齐收进绘图区。
+         右端那几根柱子常常穿过这条线，纯文字会跟绿色柱糊在一起，
+         先垫一层同色底再写字，深浅两套主题都读得清。 */
+      ctx.save();
+      const txt = `日均 ${num(avg)}`;
+      ctx.font = '11px "MiSans", system-ui, sans-serif';
+      const tw = ctx.measureText(txt).width;
+      const padX = 4, bx = chartArea.right - 4 - tw - padX * 2, by = y - 6 - 15;
+      ctx.globalAlpha = 0.92;
+      ctx.fillStyle = CSS('--panel') || '#fff';
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(bx, by, tw + padX * 2, 15, 4);
+      else ctx.rect(bx, by, tw + padX * 2, 15);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = CSS('--mut');
+      ctx.fillText(txt, chartArea.right - 4 - padX, by + 7.5);
+      ctx.restore();
+    },
+  } : null;
 
   const chart = mk(id, {
     type: 'bar',
+    plugins: avgLine ? [avgLine] : [],
     data: {
       labels: items.map((x) => fmtMD(x._t)),
       datasets: [{
@@ -343,6 +392,9 @@ function renderBars(id, items, o = {}) {
         backgroundColor: baseArr,
         hoverBackgroundColor: baseArr.map(() => hot),
         borderRadius: 6, maxBarThickness: o.thick || 26, borderSkipped: false,
+        /* 0 步的日期数据就是 0，柱高本来为零；给个 4px 下限让它留一根
+           浅灰短柱，看得出「这天没戴表」，而不是整格空白。 */
+        minBarLength: 4,
       }],
     },
     options: {
@@ -387,7 +439,7 @@ function renderSteps(items) {
 }
 
 function renderWeek(items) {
-  const r = renderBars('cWeek', items, { base: C.step, perBar: true, thick: 20 });
+  const r = renderBars('cWeek', items, { base: C.step, thick: 20, showAvg: true });
   $('tagWeek').textContent = r ? `日均 ${num(r.avg)} 步` : '暂无数据';
 }
 

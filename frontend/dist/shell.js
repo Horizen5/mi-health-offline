@@ -704,11 +704,12 @@
     if (!app || !app.GetSettings) { setMsg('后端未就绪，设置暂不可用', 'err'); return; }
     try {
       const s = await app.GetSettings();
-      $('setDbPath').textContent = s.db_path || '—';
-      $('setDbSize').textContent = sizeTxt(s.db_size);
-      $('setDbInfo').textContent = `${s.dates || 0} 天有记录 · ${(s.rows || 0).toLocaleString('zh-CN')} 行`;
-      $('setVer').textContent = 'v' + (s.version || SET_VERSION);
-      $('dockVer').textContent = 'v' + (s.version || SET_VERSION);
+      const put = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
+      put('setDbPath', s.db_path || '—');
+      put('setDbSize', sizeTxt(s.db_size));
+      put('setDbInfo', `${s.dates || 0} 天有记录 · ${(s.rows || 0).toLocaleString('zh-CN')} 行`);
+      put('setVer', 'v' + (s.version || SET_VERSION));
+      put('dockVer', 'v' + (s.version || SET_VERSION));
     } catch (e) {
       setMsg('读取设置失败：' + e, 'err');
     }

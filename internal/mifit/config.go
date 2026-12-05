@@ -11,8 +11,9 @@ import (
 	"fmt"
 	"os"
 	"os/user"
-	"path/filepath"
 	"time"
+
+	"syncapp/internal/pathx"
 )
 
 const (
@@ -21,21 +22,18 @@ const (
 	configVersion  = 1
 )
 
-// AppDir 返回 exe 所在目录（数据与配置都放在这里，方便携带）。
-func AppDir() string {
-	exe, err := os.Executable()
-	if err != nil {
-		if wd, err2 := os.Getwd(); err2 == nil {
-			return wd
-		}
-		return "."
-	}
-	return filepath.Dir(exe)
-}
+// AppDir 返回 exe 所在目录。只用于「从旧位置找回数据」与自检标记，
+// 业务数据不再写这里（见 internal/pathx）。
+func AppDir() string { return pathx.ExeDir() }
 
-func ConfigPath() string { return filepath.Join(AppDir(), configFileName) }
+// ConfigPath 账号登录凭证：%LocalAppData%\MiHealthOffline\config\sync_config.json
+func ConfigPath() string { return pathx.ConfigFile() }
 
-func DataDir() string { return filepath.Join(AppDir(), dataDirName) }
+// DataDir 云端原始同步缓存：...\data\synced_data
+func DataDir() string { return pathx.SyncDirOf(pathx.LoadSettings()) }
+
+// DBPath 看板主库：默认 ...\data\health.db，用户在设置里改过目录就用那个。
+func DBPath() string { return pathx.ActiveDB() }
 
 // 加密密钥由本机信息派生 —— 目的是避免凭据明文落盘，不属于强加密场景。
 func localKey() []byte {

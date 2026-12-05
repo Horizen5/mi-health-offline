@@ -6,8 +6,20 @@ export function AppStatus() {
   return window['go']['main']['App']['AppStatus']();
 }
 
+export function ChangeDBDir() {
+  return window['go']['main']['App']['ChangeDBDir']();
+}
+
 export function CheckLoginStatus() {
   return window['go']['main']['App']['CheckLoginStatus']();
+}
+
+export function ExportBackup() {
+  return window['go']['main']['App']['ExportBackup']();
+}
+
+export function ExportRangeData(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ExportRangeData'](arg1, arg2, arg3);
 }
 
 export function FrontendReady(arg1) {
@@ -22,8 +34,20 @@ export function GetLogs() {
   return window['go']['main']['App']['GetLogs']();
 }
 
+export function GetSettings() {
+  return window['go']['main']['App']['GetSettings']();
+}
+
 export function GetUserProfile() {
   return window['go']['main']['App']['GetUserProfile']();
+}
+
+export function ImportDatabase() {
+  return window['go']['main']['App']['ImportDatabase']();
+}
+
+export function ImportHistory() {
+  return window['go']['main']['App']['ImportHistory']();
 }
 
 export function Logout() {
@@ -32,6 +56,10 @@ export function Logout() {
 
 export function Middleware(arg1) {
   return window['go']['main']['App']['Middleware'](arg1);
+}
+
+export function OpenDBDir() {
+  return window['go']['main']['App']['OpenDBDir']();
 }
 
 export function OpenDataDir() {

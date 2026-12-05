@@ -12,8 +12,38 @@ body > main { padding-bottom: 84px; }
 [hidden] { display: none !important; }
 
 /* ------------------------------------------------------------ 左下角账号栏 */
+/* 左下角悬浮栏：胶囊 + 设置齿轮 + 版本角标，z-index 压在最上层不被遮挡 */
+.dock {
+  position: fixed; left: 18px; bottom: 18px; z-index: 70;
+  display: flex; align-items: center; gap: 8px;
+}
+.verbadge {
+  font-size: 11px; color: var(--mut);
+  letter-spacing: .02em; font-variant-numeric: tabular-nums;
+  /* 胶囊底色：它悬在图表上方，没有底就看不清 */
+  display: inline-flex; align-items: center;
+  height: 22px; padding: 0 9px;
+  background: var(--panel);
+  border: 1px solid var(--ctl-bd);
+  border-radius: 999px;
+  box-shadow: var(--shadow);
+  user-select: none;
+}
+.gearbtn {
+  width: 36px; height: 36px; flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; margin: 0;
+  border-radius: 50%;
+  border: 1px solid var(--ctl-bd);
+  background: var(--panel); color: var(--mut);
+  cursor: pointer; box-shadow: var(--shadow);
+  transition: color .16s, border-color .16s, transform .14s;
+}
+.gearbtn svg { width: 18px; height: 18px; display: block; }
+.gearbtn:hover { color: var(--c-brand); border-color: color-mix(in srgb, var(--c-brand) 40%, var(--ctl-bd)); transform: rotate(18deg); }
+.gearbtn:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-brand) 42%, transparent); outline-offset: 2px; }
+
 .acct {
-  position: fixed; left: 18px; bottom: 18px; z-index: 40;
   display: flex; align-items: center; gap: 10px;
   padding: 7px 15px 7px 8px;
   /* 左下角胶囊原来也是毛玻璃：它固定在视口上，底下的内容一滚就要重算模糊。
@@ -302,3 +332,87 @@ html[data-theme="dark"] .lgdays button.on { background: var(--panel2); }
 }
 @keyframes lgfold { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
 .lglog:empty { display: none; }
+
+/* ------------------------------------------------------------ 设置中心 */
+/* 与登录弹窗同一套语言：实心面板、单层阴影、无毛玻璃 */
+.setfol {
+  position: fixed; inset: 0; z-index: 95;
+  display: flex; align-items: center; justify-content: center;
+  padding: 26px;
+  background: rgba(15, 23, 42, .45);
+  animation: lgfade .12s linear;
+}
+.setfol[hidden] { display: none; }
+
+.setbox {
+  position: relative;
+  width: 560px; max-width: 100%;
+  max-height: 90vh; overflow: auto;
+  padding: 24px 26px 16px;
+  background: var(--panel); color: var(--fg);
+  border: 1px solid var(--ctl-bd); border-radius: 20px;
+  box-shadow: 0 8px 28px rgba(23, 24, 28, .18);
+  will-change: transform; contain: layout paint;
+  animation: lgpop .14s ease-out;
+}
+html[data-theme="dark"] .setbox { box-shadow: 0 8px 28px rgba(0, 0, 0, .6); }
+
+.sethead { display: flex; flex-direction: column; gap: 3px; padding-right: 34px; }
+.sethead b { font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
+.sethead span { font-size: 12px; color: var(--mut); }
+
+.setsec { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--bd2); }
+.setsec:first-of-type { border-top: 0; }
+.setsec h4 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+
+.setpath {
+  padding: 9px 12px; border-radius: 10px;
+  background: var(--panel2); border: 1px solid var(--ctl-bd);
+  font: 11.5px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--fg2); word-break: break-all;
+}
+.setmeta { display: flex; gap: 14px; margin: 7px 0 0; font-size: 11.5px; color: var(--mut); }
+
+.setbtnrow { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 11px; }
+.setbtnrow .lgbtn { height: 34px; font-size: 12.5px; }
+
+.sethint { margin: 9px 0 0; font-size: 11.5px; color: var(--mut); line-height: 1.6; }
+.sethint code { font-size: 11px; background: var(--bg2); padding: 1px 5px; border-radius: 4px; }
+
+.setrange { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.setrange input[type="date"] {
+  font: inherit; font-size: 12.5px; color: var(--fg);
+  background: var(--panel); border: 1px solid var(--ctl-bd);
+  border-radius: 10px; padding: 6px 10px; cursor: pointer;
+}
+.setrange .tilde { color: var(--mut); font-size: 12px; }
+.setquick { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+.setquick button {
+  height: 28px; padding: 0 11px; font-size: 12px;
+  border-radius: 999px; border: 1px solid var(--ctl-bd);
+  background: var(--panel2); color: var(--fg2); cursor: pointer;
+  transition: background .14s, color .14s, border-color .14s;
+}
+.setquick button:hover { color: var(--c-brand); border-color: color-mix(in srgb, var(--c-brand) 40%, var(--ctl-bd)); }
+.setquick button.on { background: color-mix(in srgb, var(--c-brand) 12%, var(--panel)); color: var(--c-brand); border-color: color-mix(in srgb, var(--c-brand) 45%, var(--ctl-bd)); }
+
+.setmsg {
+  margin-top: 14px; font-size: 12px; line-height: 1.6;
+  padding: 9px 12px; border-radius: 10px;
+  background: var(--panel2); border: 1px solid var(--ctl-bd); color: var(--fg2);
+}
+.setmsg.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--ctl-bd)); }
+.setmsg.err { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, var(--ctl-bd)); }
+.setmsg[hidden] { display: none; }
+
+.setfoot {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-top: 18px; padding-top: 12px;
+  border-top: 1px solid var(--bd2);
+  font-size: 11px; color: var(--mut);
+}
+
+@media (max-width: 720px) {
+  .setbox { width: 100%; padding: 20px 18px 14px; }
+  .dock .verbadge { display: none; }
+}

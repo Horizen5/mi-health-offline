@@ -182,11 +182,15 @@ function ring(label, icon, big, unit, val, target, color) {
   </div>`;
 }
 
-function card(title, icon, value, unit, sub, deltaHtml, sparkSvg) {
-  return `<div class="card">
+function card(title, icon, value, unit, sub, deltaHtml, sparkSvg, metric) {
+  const drill = metric
+    ? ` data-metric="${metric}" tabindex="0" role="button" aria-label="${title} 详情"`
+    : '';
+  return `<div class="card"${drill}>
     <div class="k">${icon ? `<img src="./assets/icons/${icon}" alt=""/>` : ''}${title}</div>
     <div class="v num">${value}<span class="u">${unit || ''}</span></div>
     ${deltaHtml || ''}${sub ? `<div class="x">${sub}</div>` : ''}${sparkSvg || ''}
+    ${metric ? '<span class="go">查看详情 ↗</span>' : ''}
   </div>`;
 }
 
@@ -229,26 +233,26 @@ function renderCards(ov, ctx) {
     card('步数', 'metric_step.webp', num(ov.steps_today), '步',
       `距离 ${km(ov.distance_today)} · 近 7 天日均 ${num(ov.steps_7d_avg)} 步`,
       deltaTag(ov.steps_today, ov.steps_prev),
-      spark(stepsDaily.slice(-14).map((x) => x.steps), C.step)) +
+      spark(stepsDaily.slice(-14).map((x) => x.steps), C.step), 'steps') +
 
     card('活动热量', 'metric_calorie.webp', num(ov.calories_today), 'kcal',
       `活动热量 ${num(ov.active_calories)} · 距离 ${km(ov.distance_today)}`,
-      deltaTag(ov.calories_today, ov.calories_prev), '') +
+      deltaTag(ov.calories_today, ov.calories_prev), '', 'calories') +
 
     card('静息心率', 'metric_heart.webp', ov.rest_hr ?? '—', 'bpm',
-      ov.avg_hr ? `全天均值 ${ov.avg_hr} bpm` : '暂无当日均值', '', '') +
+      ov.avg_hr ? `全天均值 ${ov.avg_hr} bpm` : '暂无当日均值', '', '', 'rest_hr') +
 
     card('最新心率', 'metric_heart.webp', ov.hr_last ?? '—', 'bpm',
       `区间 ${ov.hr_min ?? '—'} ~ ${ov.hr_max ?? '—'} bpm`,
-      '', spark(hrVals.slice(-48), C.hr)) +
+      '', spark(hrVals.slice(-48), C.hr), 'heart_rate') +
 
     card('最新血氧', 'metric_spo2.webp', ov.spo2_last ?? '—', '%',
       `最低 ${ov.spo2_min ?? '—'}% · 共 ${spVals.length} 次采样`,
-      '', spark(spVals.slice(-48), C.spo2)) +
+      '', spark(spVals.slice(-48), C.spo2), 'spo2') +
 
     card('最近睡眠', 'metric_sleep.webp', sl ? hm(sl.sleep_total_duration) : '—', '',
       sl ? `深睡 ${hm(sl.sleep_deep_duration)} · 评分 ${sl.sleep_score ?? '—'}` : '无睡眠记录',
-      '', '');
+      '', '', 'sleep');
 }
 
 /* ------------------------------------------------------------ 渲染：柱状图
@@ -465,6 +469,9 @@ function renderLine(id, items, field, color, unit) {
       scales: {
         x: {
           type: 'linear', grid: { display: false }, border: { display: false },
+          /* 显式钉住左右端点：不指定 max 时 Chart.js 会把刻度补到下一个整点，
+             7 天图就会在 12/5 之后多画出一截空白（看起来像数据缺了）。 */
+          min: pts[0].x, max: pts[pts.length - 1].x,
           ticks: {
             color: CSS('--mut'), maxRotation: 0, autoSkipPadding: 24, maxTicksLimit: 6,
             callback: (v) => fmtMD(v),
@@ -974,6 +981,8 @@ function goToDate(ds, opt = {}) {
   calClose();                       // 不论从哪儿点进来，都收起日历
 
   if (CAL.ready) calPaintSelection();
+  /* 详情页打开时换日：留在详情页刷新同指标，别把人踢回看板 */
+  if (typeof DETAIL !== 'undefined' && DETAIL.open) return loadDetail();
   return loadAll();
 }
 
@@ -1170,6 +1179,8 @@ async function init() {
     $('btnToday').disabled = true;
   }
 
+  bindDetailUI();
+
   /* 事件：所有换日入口统一走 goToDate，保证下拉框 / 标题 / 图表 / 日历选中项永远一致 */
   $('date').onchange = (e) => goToDate(e.target.value, { from: 'select' });
   $('range').onchange = (e) => { STATE.hours = +e.target.value; loadAll(); };
@@ -1254,5 +1265,617 @@ window.__dash = {
   reload: () => loadAll(),
   latest: () => goLatest(),
   refreshAll: () => refreshAfterSync(),
+  openDetail,
+  closeDetail,
+  isDetailOpen: () => DETAIL.open,
   toast,
 };
+
+/* ==========================================================================
+   指标详情页（首页卡片下钻）
+   --------------------------------------------------------------------------
+   同一个 <canvas> 承载两种形态：连续折线面积图 / Min-Max 区间柱。
+   Chart.js 不带 DataZoom，滚轮缩放与拖拽平移自己实现：只改
+   scales.x.min/max 再 update('none')，跳掉过渡动画，拖一下重画几百个点也不卡。
+   ========================================================================== */
+
+const METRIC_META = {
+  steps: { label: '步数', icon: 'metric_step.webp', color: C.step, unit: '步' },
+  calories: { label: '活动热量', icon: 'metric_calorie.webp', color: C.cal, unit: 'kcal' },
+  rest_hr: { label: '静息心率', icon: 'metric_heart.webp', color: C.hr, unit: 'bpm' },
+  heart_rate: { label: '心率', icon: 'metric_heart.webp', color: C.hr, unit: 'bpm' },
+  spo2: { label: '血氧饱和度', icon: 'metric_spo2.webp', color: C.spo2, unit: '%' },
+  stress: { label: '压力', icon: 'metric_stress.webp', color: C.cal, unit: '' },
+  sleep: { label: '睡眠', icon: 'metric_sleep.webp', color: C.sleep, unit: 'min' },
+};
+
+/* 叠加对比：只列真能同时取到的指标，避免选了之后空一片 */
+const COMPARE_OPTS = {
+  heart_rate: [['', '不叠加'], ['steps', '叠加步数'], ['calories', '叠加热量'], ['spo2', '叠加血氧']],
+  spo2: [['', '不叠加'], ['heart_rate', '叠加心率']],
+  stress: [['', '不叠加'], ['heart_rate', '叠加心率']],
+  steps: [['', '不叠加'], ['calories', '叠加活动热量'], ['rest_hr', '叠加静息心率']],
+  calories: [['', '不叠加'], ['steps', '叠加步数'], ['rest_hr', '叠加静息心率']],
+  rest_hr: [['', '不叠加'], ['heart_rate', '叠加全天心率']],
+  sleep: [['', '不叠加'], ['heart_rate', '叠加夜间心率'], ['spo2', '叠加夜间血氧']],
+};
+
+const DETAIL = {
+  open: false, metric: null, grain: 'day', mode: 'line', compare: '',
+  data: null, zoom: null, full: null, seq: 0, rawOpen: false, rawAbn: false,
+};
+
+const SL_LABEL = { 2: '深睡', 3: '浅睡', 4: 'REM', 5: '清醒' };
+
+function detailMeta(k) {
+  return METRIC_META[k] || { label: k, icon: 'metric_heart.webp', color: C.hr, unit: '' };
+}
+
+function fmtStamp(ms, grain, span) {
+  const d = new Date(ms);
+  if (grain === 'year') return `${d.getFullYear()}/${pad(d.getMonth() + 1)}`;
+  if (grain === 'month') return `${d.getMonth() + 1}/${d.getDate()}`;
+  if (grain === 'week') return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  // 日粒度有两种数据：单日的高频采样看时刻，
+  // 日汇总（静息心率、步数趋势）跨 30 天，刻度必须出日期，否则一串时刻看着像时间倒流
+  if (span && span > 36 * 3600 * 1000) return `${d.getMonth() + 1}/${d.getDate()}`;
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function valTxt(v, unit) {
+  if (v == null || !isFinite(v)) return '—';
+  const n = Math.abs(v) >= 100 ? Math.round(v) : Math.round(v * 10) / 10;
+  return unit ? `${n} ${unit}` : `${n}`;
+}
+
+/* ------------------------------------------------------------ 详情：数据 */
+async function loadDetail() {
+  const seq = ++DETAIL.seq;
+  const q = qs({ metric: DETAIL.metric, date: STATE.date, grain: DETAIL.grain, compare: DETAIL.compare });
+  let d;
+  try {
+    d = await api('/api/metric?' + q);
+  } catch (e) {
+    toast(`指标详情加载失败：${e.message}`);
+    return;
+  }
+  if (seq !== DETAIL.seq) return;
+  if (!d || d.ok === false) {
+    toast(`该指标暂无数据${d && d.err ? '：' + d.err : ''}`);
+    return;
+  }
+  DETAIL.data = d;
+  DETAIL.zoom = null;
+  renderDetail();
+}
+
+/* ------------------------------------------------------------ 详情：渲染 */
+function renderDetail() {
+  const d = DETAIL.data;
+  if (!d) return;
+  const meta = detailMeta(d.metric);
+
+  $('dIcon').src = `./assets/icons/${meta.icon}`;
+  $('dIcon').alt = meta.label;
+  $('dTitle').textContent = meta.label;
+
+  const gname = { day: '按日', week: '按周', month: '按月', year: '按年' }[d.grain] || '';
+  const unit = d.unit || meta.unit;
+  const st = d.stats || {};
+  $('dSub').textContent = `${STATE.date} · ${gname}${d.range ? ` · ${d.range.from} ~ ${d.range.to}` : ''}`;
+
+  let statTxt = '';
+  if (d.metric === 'sleep' && d.grain === 'day' && st.total != null) {
+    statTxt = `总时长 ${hm(st.total)} · 评分 ${st.score ?? '—'}`;
+  } else if (st.count) {
+    const bits = [];
+    if (st.avg != null) bits.push(`均值 ${valTxt(st.avg, unit)}`);
+    if (st.min != null && st.max != null) bits.push(`${valTxt(st.min)} ~ ${valTxt(st.max)}`);
+    if (st.sum != null && d.metric !== 'sleep') bits.push(`合计 ${valTxt(st.sum, unit)}`);
+    statTxt = bits.join(' · ');
+  }
+  $('dStat').textContent = statTxt;
+
+  // 切换粒度后可选叠加项会变（日汇总指标在单日视图里没意义），每次渲染都对齐一遍
+  fillCompare();
+  renderExtrema(d);
+  renderDetailChart(d);
+  renderRelated(d);
+  renderRef(d);
+  renderRaw(d);
+}
+
+function renderExtrema(d) {
+  const box = $('dExtrema');
+  const list = (d.extrema || []).slice();
+  if (d.abnormal) {
+    list.push({
+      kind: 'abn', label: d.abnormal.label, value: d.abnormal.count, unit: '次',
+      text: '点击定位首条', at: null,
+    });
+  }
+  if (!list.length) { box.innerHTML = ''; return; }
+  box.innerHTML = list.map((x, i) => `
+    <button class="dpill${x.kind === 'abn' ? ' abn' : ''}" type="button" data-i="${i}">
+      <span>${x.label}</span><b>${valTxt(x.value, x.unit)}</b>
+      ${x.text ? `<span class="t">${x.text}</span>` : ''}
+    </button>`).join('');
+  box.onclick = (e) => {
+    const b = e.target.closest('.dpill');
+    if (!b) return;
+    const x = list[+b.dataset.i];
+    Array.from(box.children).forEach((c) => c.classList.toggle('on', c === b));
+    if (x && x.at != null) focusAt(x.at);
+    else toast('异常次数按区间统计，切到「日」粒度可逐条定位');
+  };
+}
+
+function renderRelated(d) {
+  const box = $('dRelated');
+  const rel = d.related || [];
+  if (!rel.length) { box.innerHTML = ''; return; }
+  box.innerHTML = rel.map((r) => {
+    const link = r.metric ? ' link' : '';
+    return `<div class="r${link}"${r.metric ? ` data-metric="${r.metric}" tabindex="0" role="button"` : ''}>
+      <div class="k">${r.label}</div>
+      <div class="v num">${r.value}<span class="u">${r.unit || ''}</span></div>
+    </div>`;
+  }).join('');
+  box.onclick = (e) => {
+    const r = e.target.closest('.r[data-metric]');
+    if (r) openDetail(r.dataset.metric);
+  };
+}
+
+function renderRef(d) {
+  const box = $('dRef');
+  const r = d.ref || {};
+  if (!r.title) { box.innerHTML = ''; return; }
+  box.innerHTML = `<h4>${r.title}</h4>
+    <div class="range">${(r.items || []).map((x) => `<div class="rr"><span>${x.label}</span><span>${x.range}</span></div>`).join('')}</div>
+    ${r.note ? `<p class="note">${r.note}</p>` : ''}`;
+}
+
+function isAbnormal(metric, v) {
+  if (v == null) return false;
+  switch (metric) {
+    case 'spo2': return v < 95;
+    case 'heart_rate': return v > 100 || v < 50;
+    case 'stress': return v >= 80;
+    case 'rest_hr': return v > 100;
+    default: return false;
+  }
+}
+
+function renderRaw(d) {
+  const wrap = $('dRawWrap');
+  const empty = $('dRawEmpty');
+  const filter = $('dRawFilter');
+  const btn = $('dRawToggle');
+  const raw = d.raw;
+  if (!raw || !raw.items || !raw.items.length) {
+    wrap.hidden = true;
+    filter.hidden = true;
+    btn.setAttribute('aria-expanded', 'false');
+    empty.hidden = false;
+    empty.textContent = d.grain === 'year'
+      ? '按年粒度不提供逐条采样，切到「日 / 周 / 月」查看'
+      : '该区间没有原始采样';
+    return;
+  }
+  empty.hidden = true;
+  filter.hidden = false;
+  const tb = $('tRaw').querySelector('tbody');
+  const items = raw.items.filter((x) => !DETAIL.rawAbn || isAbnormal(d.metric, x.v));
+  const unit = d.unit || detailMeta(d.metric).unit;
+  tb.innerHTML = items.map((x) => {
+    const bad = isAbnormal(d.metric, x.v);
+    return `<tr><td class="num">${fmtMDHM(x.ts)}</td>
+      <td class="num">${valTxt(x.v, unit)}</td>
+      <td class="${bad ? 'tag-abn' : 'tag-ok'}">${bad ? '偏离' : '正常'}</td></tr>`;
+  }).join('') || '<tr><td colspan="3" class="empty">没有符合条件的采样</td></tr>';
+  wrap.hidden = !DETAIL.rawOpen;
+  btn.setAttribute('aria-expanded', DETAIL.rawOpen ? 'true' : 'false');
+}
+
+/* ------------------------------------------------------------ 详情：图表 */
+function detailCfg(d) {
+  const meta = detailMeta(d.metric);
+  const unit = d.unit || meta.unit;
+  const items = (d.items || []).filter((x) => x && x._t != null && isFinite(x.v));
+  const isSlDay = d.metric === 'sleep' && d.grain === 'day';
+  const x0 = items.length ? items[0]._t : Date.now();
+  const x1 = items.length ? items[items.length - 1]._t : Date.now();
+  DETAIL.full = { start: x0, end: x1, span: Math.max(1, x1 - x0), minSpan: Math.max(10 * 60 * 1000, (x1 - x0) / 24) };
+
+  const xTicks = {
+    color: CSS('--mut'), maxRotation: 0, autoSkipPadding: 20, maxTicksLimit: 7,
+    callback: (v) => fmtStamp(v, d.grain, x1 - x0),
+  };
+  const yBase = {
+    grid: { color: CSS('--bd2'), drawTicks: false }, border: { display: false },
+    ticks: { color: CSS('--mut'), maxTicksLimit: 5, padding: 6 },
+  };
+
+  const datasets = [];
+  let type = 'line';
+
+  if (DETAIL.mode === 'range' && !isSlDay) {
+    type = 'bar';
+    // 一个桶里只有一条采样时 lo==hi，柱高是 0，整块图会空着；
+    // 给个最小可见高度，让人看得见"有数据"。
+    const vsAll = items.map((x) => x.v).filter((v) => isFinite(v));
+    const minBar = vsAll.length
+      ? Math.max((Math.max(...vsAll) - Math.min(...vsAll)) * 0.008, 0.4)
+      : 0.5;
+    datasets.push({
+      label: meta.label,
+      data: items.map((x) => {
+        const lo = x.lo == null ? x.v : x.lo;
+        const hi = x.hi == null ? x.v : x.hi;
+        const flat = Math.abs(hi - lo) < 1e-9;
+        return { x: x._t, y: [flat ? lo - minBar : lo, flat ? hi + minBar : hi] };
+      }),
+      backgroundColor: hexA(meta.color, .28),
+      borderColor: meta.color,
+      borderWidth: 1, borderRadius: 3, borderSkipped: false,
+      barPercentage: .72, categoryPercentage: .9,
+    });
+  } else if (isSlDay) {
+    const pts = items.map((x) => ({ x: x._t, y: x.v }));
+    datasets.push({
+      label: '睡眠分期', data: pts, borderColor: meta.color, borderWidth: 2,
+      pointRadius: 0, pointHoverRadius: 3, fill: false, tension: 0, stepped: 'after',
+      parsing: false, normalized: true,
+    });
+  } else {
+    const pts = items.map((x) => ({ x: x._t, y: x.v }));
+    datasets.push({
+      label: meta.label, data: pts,
+      borderColor: meta.color, borderWidth: 1.8, fill: true,
+      backgroundColor: grad('cDetail', meta.color, '34'),
+      pointRadius: 0, pointHoverRadius: 3.5, pointHoverBorderWidth: 2,
+      pointHoverBackgroundColor: '#fff', pointHoverBorderColor: meta.color,
+      tension: 0.26, parsing: false, normalized: true,
+    });
+  }
+
+  const cmpi = (d.compare && d.compare.items) || [];
+  const hasCmp = cmpi.length > 0;
+  if (hasCmp) {
+    const cm = detailMeta(d.compare.metric);
+    const cpts = cmpi.filter((x) => x && isFinite(x.v)).map((x) => ({ x: x._t, y: x.v }));
+    if (cpts.length) {
+      datasets.push({
+        label: d.compare.label, data: cpts, type: 'line', yAxisID: 'y1',
+        borderColor: cm.color, borderWidth: 1.3, borderDash: [4, 3], fill: false,
+        pointRadius: 0, pointHoverRadius: 0, tension: 0.25, parsing: false, normalized: true,
+      });
+    }
+  }
+
+  const scales = {
+    x: { type: 'linear', min: x0, max: x1, grid: { display: false }, border: { display: false }, ticks: xTicks },
+    y: yBase,
+  };
+
+  // Y 轴范围按数据自适应。柱状形态默认从 0 起，血氧 92~100 会被压成贴底一条线，
+  // 只能看出"没掉下去"，看不出起伏。
+  if (!isSlDay) {
+    const vals = items.map((x) => x.v).filter((v) => isFinite(v));
+    if (vals.length) {
+      const zeroBase = d.metric === 'steps' || d.metric === 'calories';
+      let { lo, hi } = niceRange(Math.min(...vals), Math.max(...vals), zeroBase);
+      // 百分比类指标别越界到负值或超过 100
+      if (d.metric === 'spo2' || d.metric === 'stress') {
+        lo = Math.max(0, lo);
+        hi = Math.min(100, hi);
+      }
+      if (d.metric === 'heart_rate' || d.metric === 'rest_hr') lo = Math.max(20, lo);
+      if (hi <= lo) hi = lo + 1;
+      scales.y = { ...yBase, min: lo, max: hi };
+    }
+  }
+  if (isSlDay) {
+    scales.y = {
+      ...yBase, min: 1.5, max: 5.5,
+      // min/max 留了上下半格的余量，自动刻度会落在 1.5/2.5/3.5…，映射出来全是空标签。
+      // 这里直接指定整数分期刻度，阶梯图才对得上「深睡/浅睡/REM/清醒」。
+      afterBuildTicks: (axis) => {
+        axis.ticks = [2, 3, 4, 5].map((v) => ({ value: v }));
+      },
+      ticks: {
+        color: CSS('--mut'), padding: 6,
+        callback: (v) => SL_LABEL[v] || '',
+      },
+    };
+  } else if (hasCmp && datasets.length > 1) {
+    scales.y1 = {
+      position: 'right', grid: { display: false }, border: { display: false },
+      ticks: { color: CSS('--mut'), maxTicksLimit: 4, padding: 4 },
+    };
+  }
+
+  const labelOf = (c) => {
+    const ds = c.dataset || {};
+    const v = c.parsed.y;
+    if (isSlDay) return ` ${SL_LABEL[Math.round(v)] || '—'}`;
+    const u = ds.yAxisID === 'y1' ? (d.compare ? d.compare.unit : '') : unit;
+    return ` ${ds.label || meta.label}：${valTxt(v, u)}`;
+  };
+
+  return {
+    type,
+    data: { datasets },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      animation: false, animations: false,
+      interaction: { mode: 'nearest', intersect: false, axis: 'x' },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: (c) => (c.length ? fmtStamp(c[0].parsed.x, d.grain, x1 - x0) : ''),
+            label: labelOf,
+          },
+        },
+      },
+      scales,
+    },
+  };
+}
+
+/* niceRange 把数据范围取整到好看的档位。
+   单日静息心率这类只有一个值的数据，min==max，直接给轴会压成一段空白，
+   所以至少在轴上留出两档。 */
+function niceRange(vmin, vmax, zeroBase) {
+  const lo0 = zeroBase ? 0 : vmin;
+  const hi0 = zeroBase ? Math.max(vmax, 1) : vmax;
+  const raw = Math.max(hi0 - lo0, 1e-6);
+  const steps = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
+  let step = steps[steps.length - 1];
+  for (const s of steps) {
+    if (raw / s <= 6) { step = s; break; }
+  }
+  const lo = zeroBase ? 0 : Math.floor(lo0 / step) * step;
+  let hi = Math.ceil(hi0 / step) * step;
+  if (hi - lo < step * 2) hi = lo + step * 2;
+  return { lo, hi };
+}
+
+function hexA(hex, a) {
+  const h = String(hex).replace('#', '');
+  const n = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+  const r = parseInt(n.slice(0, 2), 16), g = parseInt(n.slice(2, 4), 16), b = parseInt(n.slice(4, 6), 16);
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+function renderDetailChart(d) {
+  const cfg = detailCfg(d);
+  mk('cDetail', cfg);
+  const ch = charts['cDetail'];
+  if (ch && DETAIL.zoom) {
+    ch.options.scales.x.min = DETAIL.zoom.min;
+    ch.options.scales.x.max = DETAIL.zoom.max;
+    ch.update('none');
+  }
+
+  const meta = detailMeta(d.metric);
+  const bits = [`<span><i style="background:${meta.color}"></i>${meta.label}${DETAIL.mode === 'range' ? '（区间）' : ''}</span>`];
+  if (d.compare && (d.compare.items || []).length) {
+    const cm = detailMeta(d.compare.metric);
+    bits.push(`<span><i style="background:${cm.color}"></i>${d.compare.label}</span>`);
+  }
+  if (DETAIL.mode === 'range') bits.push('<span style="color:var(--mut)">每根柱 = 该时间段的 Min ~ Max</span>');
+  $('dLegend').innerHTML = bits.join('');
+}
+
+function applyZoom(a, b) {
+  const ch = charts['cDetail'];
+  if (!ch || !DETAIL.full) return;
+  const full = DETAIL.full;
+  let lo = a, hi = b;
+  let span = Math.max(full.minSpan, Math.min(full.span, hi - lo));
+  if (lo < full.start) lo = full.start;
+  if (lo + span > full.end) lo = full.end - span;
+  if (lo < full.start) lo = full.start;
+  hi = lo + span;
+  DETAIL.zoom = { min: lo, max: hi };
+  ch.options.scales.x.min = lo;
+  ch.options.scales.x.max = hi;
+  ch.update('none');
+}
+
+function resetZoom() {
+  const ch = charts['cDetail'];
+  DETAIL.zoom = null;
+  if (!ch || !DETAIL.full) return;
+  ch.options.scales.x.min = DETAIL.full.start;
+  ch.options.scales.x.max = DETAIL.full.end;
+  ch.update('none');
+  document.querySelectorAll('#dExtrema .dpill.on').forEach((e) => e.classList.remove('on'));
+}
+
+/* 极值标签 → 把横轴锁到该点附近，前后各留 1/12 个可视跨度 */
+function focusAt(at) {
+  if (!DETAIL.full) return;
+  const span = DETAIL.zoom ? (DETAIL.zoom.max - DETAIL.zoom.min) : DETAIL.full.span;
+  const w = Math.max(DETAIL.full.minSpan, span / 6);
+  applyZoom(at - w / 2, at + w / 2);
+}
+
+function bindDetailChart() {
+  const el = $('cDetail');
+  if (!el || el.__bound) return;
+  el.__bound = true;
+
+  el.addEventListener('wheel', (ev) => {
+    if (!DETAIL.open || !DETAIL.full) return;
+    const ch = charts['cDetail'];
+    if (!ch || !ch.scales || !ch.scales.x) return;
+    ev.preventDefault();
+    const s = ch.scales.x;
+    const rect = ch.canvas.getBoundingClientRect();
+    const px = ev.clientX - rect.left;
+    const at = s.getValueForPixel(px);
+    const span = s.max - s.min;
+    const k = ev.deltaY > 0 ? 1.28 : 1 / 1.28;
+    const nspan = Math.max(DETAIL.full.minSpan, Math.min(DETAIL.full.span, span * k));
+    let a = at - (at - s.min) * (nspan / span);
+    applyZoom(a, a + nspan);
+  }, { passive: false });
+
+  let drag = null;
+  el.addEventListener('pointerdown', (ev) => {
+    if (!DETAIL.open || ev.button !== 0) return;
+    const ch = charts['cDetail'];
+    if (!ch || !ch.scales || !ch.scales.x) return;
+    const s = ch.scales.x;
+    drag = { x: ev.clientX, min: s.min, max: s.max, left: s.left, width: s.right - s.left };
+    el.setPointerCapture(ev.pointerId);
+    el.style.cursor = 'grabbing';
+  });
+  el.addEventListener('pointermove', (ev) => {
+    if (!drag) return;
+    const perMs = drag.width / Math.max(1, drag.max - drag.min);
+    const dms = (ev.clientX - drag.x) / perMs;
+    applyZoom(drag.min - dms, drag.max - dms);
+  });
+  const endDrag = () => {
+    drag = null;
+    el.style.cursor = '';
+  };
+  el.addEventListener('pointerup', endDrag);
+  el.addEventListener('pointercancel', endDrag);
+  el.addEventListener('dblclick', resetZoom);
+}
+
+/* ------------------------------------------------------------ 详情：开关 */
+// 日汇总类指标（步数/热量/静息心率）只有每天一个值。
+// 主图是单日高频曲线时叠上去就是一条水平线，看看就好，不如不给这个选项。
+const DAILY_ONLY = { steps: 1, calories: 1, rest_hr: 1, sleep: 1 };
+
+function compareOptions() {
+  const all = COMPARE_OPTS[DETAIL.metric] || [['', '不叠加']];
+  if (DETAIL.grain !== 'day') return all;
+  return all.filter(([v]) => !v || !DAILY_ONLY[v]);
+}
+
+function fillCompare() {
+  const sel = $('dCompare');
+  const opts = compareOptions();
+  // 当前选中的叠加项在新粒度下不可用时，退回「不叠加」，别留一个空下拉
+  if (DETAIL.compare && !opts.some(([v]) => v === DETAIL.compare)) DETAIL.compare = '';
+  sel.innerHTML = opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+  sel.value = DETAIL.compare || '';
+  if (window.CSelect) {
+    if (!sel.__cs) window.CSelect.enhance(sel);
+    else window.CSelect.refresh(sel);
+  }
+}
+
+function setSeg(id, key, value) {
+  const box = $(id);
+  if (!box) return;
+  Array.from(box.querySelectorAll('button')).forEach((b) => {
+    b.classList.toggle('on', String(b.dataset[key]) === String(value));
+  });
+}
+
+function openDetail(metric) {
+  const meta = detailMeta(metric);
+  DETAIL.open = true;
+  DETAIL.metric = metric;
+  DETAIL.grain = 'day';
+  DETAIL.mode = 'line';
+  DETAIL.compare = '';
+  DETAIL.zoom = null;
+  DETAIL.rawOpen = false;
+  DETAIL.rawAbn = false;
+
+  $('homeView').hidden = true;
+  $('detailView').hidden = false;
+  window.scrollTo(0, 0);
+
+  setSeg('dGrain', 'g', 'day');
+  setSeg('dModes', 'm', 'line');
+  fillCompare();
+  $('dTitle').textContent = meta.label;
+  $('dSub').textContent = '加载中…';
+  $('dStat').textContent = '';
+  $('dExtrema').innerHTML = '';
+  $('dRelated').innerHTML = '';
+  $('dRef').innerHTML = '';
+  $('dRawWrap').hidden = true;
+  $('dRawFilter').hidden = true;
+  $('dRawEmpty').hidden = true;
+
+  bindDetailChart();
+  loadDetail();
+}
+
+function closeDetail() {
+  if (!DETAIL.open) return;
+  DETAIL.open = false;
+  $('detailView').hidden = true;
+  $('homeView').hidden = false;
+  if (charts['cDetail']) {
+    try { charts['cDetail'].destroy(); } catch (e) { /* 忽略 */ }
+    delete charts['cDetail'];
+  }
+}
+
+function bindDetailUI() {
+  $('dBack').onclick = closeDetail;
+  $('dToday').onclick = () => { if (STATE.date) { loadDetail(); toast(`已回到 ${STATE.date}`); } };
+
+  $('dGrain').onclick = (e) => {
+    const b = e.target.closest('button[data-g]');
+    if (!b || b.dataset.g === DETAIL.grain) return;
+    DETAIL.grain = b.dataset.g;
+    setSeg('dGrain', 'g', DETAIL.grain);
+    loadDetail();
+  };
+
+  $('dModes').onclick = (e) => {
+    const b = e.target.closest('button[data-m]');
+    if (!b || b.dataset.m === DETAIL.mode) return;
+    DETAIL.mode = b.dataset.m;
+    setSeg('dModes', 'm', DETAIL.mode);
+    DETAIL.zoom = null;
+    if (DETAIL.data) renderDetailChart(DETAIL.data);
+  };
+
+  $('dCompare').onchange = (e) => {
+    DETAIL.compare = e.target.value;
+    loadDetail();
+  };
+
+  $('dRawToggle').onclick = () => {
+    DETAIL.rawOpen = !DETAIL.rawOpen;
+    if (DETAIL.data) renderRaw(DETAIL.data);
+  };
+  $('dRawAbn').onchange = (e) => {
+    DETAIL.rawAbn = e.target.checked;
+    if (DETAIL.data) renderRaw(DETAIL.data);
+  };
+
+  /* Esc：先关弹窗，再退详情。日历/设置打开时交给它们自己处理。 */
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!$('loginFold').hidden || !$('setFold').hidden || CAL.open) return;
+    if (DETAIL.open) closeDetail();
+  });
+
+  /* 卡片下钻：事件委托，键盘 Enter/Space 同效 */
+  const cards = $('cards');
+  cards.addEventListener('click', (e) => {
+    const c = e.target.closest('.card[data-metric]');
+    if (c) openDetail(c.dataset.metric);
+  });
+  cards.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const c = e.target.closest('.card[data-metric]');
+    if (c) { e.preventDefault(); openDetail(c.dataset.metric); }
+  });
+}

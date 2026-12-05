@@ -13,6 +13,7 @@ import (
 
 	"syncapp/internal/dash"
 	"syncapp/internal/mifit"
+	"syncapp/internal/pathx"
 
 	_ "modernc.org/sqlite"
 )
@@ -62,8 +63,8 @@ func runSelfTest() {
 	}
 
 	// 2) 历史底座：与启动流程走同一条路（无窗口也能验证空库不再遮蔽历史）
-	dbPath := dash.ResolveDBPath(mifit.AppDir())
-	if hr, herr := dash.EnsureHistory(mifit.AppDir(), dbPath); herr != nil {
+	dbPath := mifit.DBPath()
+	if hr, herr := dash.EnsureHistory(pathx.ExeDir(), dbPath); herr != nil {
 		rep.Errors = append(rep.Errors, "ensure history: "+herr.Error())
 	} else {
 		rep.Checks = append(rep.Checks, fmt.Sprintf("history: action=%s source=%s days=%d inserted=%v",

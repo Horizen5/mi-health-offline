@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syncapp/internal/pathx"
 
 	_ "modernc.org/sqlite"
 )
@@ -29,6 +30,8 @@ func LocalProfileDirs() []string {
 	out = append(out,
 		filepath.Join("D:", string(filepath.Separator), "mi_health_offline", "raw", "db_extracted"),
 		filepath.Join(AppDir(), "raw", "db_extracted"),
+		filepath.Join(pathx.DataDir(), "raw", "db_extracted"),
+		filepath.Join(pathx.Root(), "raw", "db_extracted"),
 	)
 	return out
 }

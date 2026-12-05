@@ -6,7 +6,13 @@ import {mifit} from '../models';
 
 export function AppStatus():Promise<main.AppStatus>;
 
+export function ChangeDBDir():Promise<main.SettingsInfo>;
+
 export function CheckLoginStatus():Promise<main.LoginState>;
+
+export function ExportBackup():Promise<Record<string, any>>;
+
+export function ExportRangeData(arg1:string,arg2:string,arg3:string):Promise<Record<string, any>>;
 
 export function FrontendReady(arg1:string):Promise<string>;
 
@@ -14,11 +20,19 @@ export function GetLoginQRCode():Promise<main.QRInfo>;
 
 export function GetLogs():Promise<Array<main.LogEntry>>;
 
+export function GetSettings():Promise<main.SettingsInfo>;
+
 export function GetUserProfile():Promise<main.UserProfile>;
+
+export function ImportDatabase():Promise<Record<string, any>>;
+
+export function ImportHistory():Promise<Record<string, any>>;
 
 export function Logout():Promise<void>;
 
 export function Middleware(arg1:http.Handler):Promise<http.Handler>;
+
+export function OpenDBDir():Promise<void>;
 
 export function OpenDataDir():Promise<void>;
 

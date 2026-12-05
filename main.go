@@ -4,8 +4,9 @@ import (
 	"embed"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
+
+	"syncapp/internal/pathx"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -14,7 +15,7 @@ import (
 )
 
 // appVersion 与 wails.json 的 productVersion 保持一致
-const appVersion = "1.5.1"
+const appVersion = "0.2.0"
 
 //go:embed all:frontend/dist
 var assets embed.FS
@@ -53,7 +54,7 @@ func main() {
 		Height:           880,
 		MinWidth:         1040,
 		MinHeight:        700,
-		BackgroundColour: &options.RGBA{R: 245, G: 246, B: 248, A: 1},
+		BackgroundColour: &options.RGBA{R: 243, G: 244, B: 246, A: 1},
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 			// 先过调试日志，再让 /api/* 走内置看板接口，其余交给静态资源
@@ -62,8 +63,9 @@ func main() {
 			},
 		},
 		Windows: &windows.Options{
-			// 显式指定 WebView2 用户数据目录，避免默认路径不可写导致浏览器进程启动失败
-			WebviewUserDataPath: filepath.Join(os.Getenv("LOCALAPPDATA"), "MiFitSync", "WebView2"),
+			// WebView2 的用户数据也收进 %LocalAppData%\MiHealthOffline\webview2_cache，
+			// 否则 Edge 会在 exe 同级（也就是桌面）建一个 .WebView2 文件夹。
+			WebviewUserDataPath: pathx.WebviewDir(),
 			/* 硬件加速：本机是 AMD RX 6700 XT，之前关掉 GPU 是排查空白的遗留设置。
 			   关掉后 WebView2 退回软件合成，滚动、图表悬停、弹窗过渡全部走 CPU 光栅，
 			   掉帧几乎都出在这里。现在默认交给 GPU，只有在缺少 D3D 的环境才会自动降级。 */

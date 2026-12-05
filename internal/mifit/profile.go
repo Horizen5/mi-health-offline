@@ -23,9 +23,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"syncapp/internal/pathx"
 )
 
 const (
@@ -46,7 +47,8 @@ type Profile struct {
 }
 
 // AvatarPath 返回本地头像文件路径（exe 同级）。
-func AvatarPath() string { return filepath.Join(AppDir(), avatarFileName) }
+// AvatarPath 本地头像缓存：%LocalAppData%\MiHealthOffline\config\user_avatar.jpg
+func AvatarPath() string { return pathx.AvatarFile() }
 
 // HasCachedAvatar 判断本地是否已有头像文件。
 func HasCachedAvatar() bool {

@@ -44,8 +44,8 @@
   --st-awake: #cbd5e1;
 
   /* 中性色 · 浅色 */
-  --bg: #f6f7f9;
-  --bg2: #eef1f5;
+  --bg: #f3f4f6;
+  --bg2: #eceef2;
   --panel: #ffffff;
   --panel2: #fafbfc;
   --fg: #17181c;
@@ -58,10 +58,12 @@
   --warn: #f59e0b;
   --bad: #ef4444;
 
-  /* 单层轻阴影：多层 + 大负偏移的阴影会让 Chromium 每帧重算模糊半径，
-     卡片一多就成了滚动的固定开销。这里只留一层 6px 的柔和投影。 */
-  --shadow: 0 1px 3px rgba(23, 24, 28, .06);
-  --shadow-lg: 0 6px 18px rgba(23, 24, 28, .10);
+  /* 卡片立体感来自「细边框 + 一层极轻投影」：
+     白卡压在 #F3F4F6 上，只靠边框就能分开；阴影只负责一点点浮起感。
+     多层 + 大负偏移的阴影会让 Chromium 每帧重算模糊半径，纯属浪费。 */
+  --card-bd: rgba(0, 0, 0, .06);
+  --shadow: 0 2px 8px rgba(15, 23, 42, .04);
+  --shadow-lg: 0 6px 18px rgba(15, 23, 42, .08);
   --r-lg: 20px;
   --r-md: 14px;
   --r-sm: 10px;
@@ -84,7 +86,9 @@ html[data-theme="dark"] {
   --bd2: #1f232b;
 
   --st-awake: #3a414d;
-  --shadow: 0 1px 3px rgba(0, 0, 0, .55);
+  /* 深色模式边框要更明显一点，否则卡片和背景同样分不开 */
+  --card-bd: rgba(255, 255, 255, .09);
+  --shadow: 0 2px 8px rgba(0, 0, 0, .5);
   --shadow-lg: 0 6px 18px rgba(0, 0, 0, .6);
 
   --ctl-bd: rgba(255, 255, 255, .10);
@@ -181,7 +185,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 22px 24px 56px; }
 /* ------------------------------------------------------- 目标环 */
 .rings { display: grid; grid-template-columns: repeat(auto-fit, minmax(206px, 1fr)); gap: 14px; }
 .ring {
-  background: var(--panel); border: 1px solid var(--bd); border-radius: var(--r-lg);
+  background: var(--panel); border: 1px solid var(--card-bd); border-radius: var(--r-lg);
   padding: 16px 18px; box-shadow: var(--shadow);
   display: flex; align-items: center; gap: 14px;
   contain: layout paint;
@@ -210,7 +214,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 22px 24px 56px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(184px, 1fr)); gap: 14px; }
 .card {
   position: relative; overflow: hidden;
-  background: var(--panel); border: 1px solid var(--bd); border-radius: var(--r-lg);
+  background: var(--panel); border: 1px solid var(--card-bd); border-radius: var(--r-lg);
   padding: 15px 17px; box-shadow: var(--shadow);
   contain: layout paint;
   transition: transform .14s;
@@ -234,7 +238,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 22px 24px 56px; }
 @media (max-width: 720px) { .grid3 { grid-template-columns: 1fr; } }
 
 .panel {
-  background: var(--panel); border: 1px solid var(--bd); border-radius: var(--r-lg);
+  background: var(--panel); border: 1px solid var(--card-bd); border-radius: var(--r-lg);
   padding: 16px 18px 12px; box-shadow: var(--shadow);
   contain: layout paint;
 }
@@ -809,3 +813,132 @@ html[data-theme="dark"] .themebtn svg { transform: translate(0, 0); }
   .ring .big { font-size: 20px; }
 }
 
+
+/* ==========================================================================
+   指标详情（首页卡片下钻）
+   - 与看板共用同一套卡片 / 图表变量，视图切换只切 display，不重解析页面
+   - 全程不使用 backdrop-filter，滚动与悬停要的是稳定帧率
+   ========================================================================== */
+
+/* 卡片可点击：抬 1px + 右上角浮出「查看详情 ↗」 */
+.card[data-metric] { cursor: pointer; }
+.card .go {
+  position: absolute; right: 12px; bottom: 10px;
+  font-size: 11px; color: var(--c-brand); font-weight: 600;
+  opacity: 0; transform: translateY(2px);
+  transition: opacity .14s, transform .14s;
+  pointer-events: none; white-space: nowrap;
+}
+.card[data-metric]:hover .go { opacity: 1; transform: none; }
+.card[data-metric]:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-brand) 45%, transparent); outline-offset: 2px; }
+
+.detail { max-width: 1280px; margin: 0 auto; padding: 16px 24px 64px; }
+.detail[hidden] { display: none; }
+
+/* 顶栏：返回 / 粒度 / 形态 / 叠加 */
+.dbar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  position: sticky; top: 0; z-index: 20;
+  padding: 10px 0 12px; margin: -16px 0 4px;
+  background: var(--bg);
+}
+.dback {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 34px; padding: 0 13px 0 9px;
+  border-radius: 10px; border: 1px solid var(--ctl-bd);
+  background: var(--panel); color: var(--fg2);
+  font-size: 12.5px; cursor: pointer;
+  transition: color .14s, border-color .14s, background .14s;
+}
+.dback svg { width: 15px; height: 15px; display: block; }
+.dback:hover { color: var(--c-brand); border-color: color-mix(in srgb, var(--c-brand) 40%, var(--ctl-bd)); }
+
+.dseg {
+  display: inline-flex; gap: 2px; padding: 3px;
+  background: var(--bg2); border-radius: 11px;
+}
+.dseg button {
+  min-width: 40px; height: 28px; padding: 0 11px;
+  border: 0; border-radius: 8px; background: transparent;
+  font-size: 12.5px; color: var(--mut); cursor: pointer;
+  transition: background .14s, color .14s;
+}
+.dseg button:hover { color: var(--fg2); }
+.dseg button.on { background: var(--panel); color: var(--fg); box-shadow: 0 1px 2px rgba(15, 23, 42, .08); }
+html[data-theme="dark"] .dseg button.on { background: var(--panel2); }
+
+.dhead { display: flex; align-items: center; gap: 10px; margin: 18px 0 12px; flex-wrap: wrap; }
+.dhead img { width: 26px; height: 26px; border-radius: 50%; }
+.dhead h1 { font-size: 21px; font-weight: 650; margin: 0; letter-spacing: -.01em; }
+.dhead .dsub { font-size: 12px; color: var(--mut); }
+.dhead .dstat {
+  margin-left: auto; font-size: 12px; color: var(--fg2);
+  background: var(--panel); border: 1px solid var(--card-bd);
+  border-radius: 999px; padding: 5px 12px;
+}
+
+/* 极值胶囊 */
+.dextrema { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.dpill {
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 30px; padding: 0 12px;
+  border-radius: 999px; border: 1px solid var(--card-bd);
+  background: var(--panel); color: var(--fg2);
+  font-size: 12px; cursor: pointer;
+  transition: border-color .14s, color .14s, background .14s;
+}
+.dpill:hover { border-color: color-mix(in srgb, var(--c-brand) 45%, var(--card-bd)); color: var(--fg); }
+.dpill.on { border-color: var(--c-brand); color: var(--c-brand); }
+.dpill b { font-weight: 650; }
+.dpill .t { color: var(--mut); font-size: 11.5px; }
+.dpill.abn { border-color: color-mix(in srgb, var(--warn) 40%, var(--card-bd)); }
+.dpill.abn b { color: var(--warn); }
+
+.dchartpanel { padding: 10px 14px 8px; }
+.dchart { height: 326px; }
+.dlegend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 11.5px; color: var(--mut); padding: 2px 4px 4px; }
+.dlegend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+.dzoomhint { font-size: 11px; color: var(--mut); padding: 0 4px 2px; opacity: .8; }
+
+/* 关联指标卡（可点击跳转） */
+.drel { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 14px 0; }
+.drel .r {
+  background: var(--panel); border: 1px solid var(--card-bd); border-radius: var(--r-md);
+  padding: 12px 14px; contain: layout paint;
+}
+.drel .r .k { font-size: 11.5px; color: var(--mut); }
+.drel .r .v { font-size: 19px; font-weight: 650; margin-top: 2px; letter-spacing: -.01em; }
+.drel .r .v .u { font-size: 11.5px; color: var(--mut); font-weight: 400; margin-left: 3px; }
+.drel .r.link { cursor: pointer; transition: transform .14s, border-color .14s; }
+.drel .r.link:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--c-brand) 38%, var(--card-bd)); }
+.drel .r.link .k::after { content: " ↗"; color: var(--c-brand); }
+
+/* 参考区间卡 */
+.dref h4 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+.dref .range { display: flex; flex-direction: column; gap: 7px; }
+.dref .range .rr { display: flex; justify-content: space-between; font-size: 12.5px; }
+.dref .range .rr span:first-child { color: var(--mut); }
+.dref .range .rr span:last-child { color: var(--fg2); font-weight: 600; font-variant-numeric: tabular-nums; }
+.dref .note { margin: 12px 0 0; font-size: 11.5px; color: var(--mut); line-height: 1.6; }
+
+/* 原始明细折叠 */
+/* 折叠时卡片只占自身高度，不要被左边参考区间撑成一整块空白 */
+.drows { padding: 12px 14px 10px; align-self: start; }
+.drowhead { display: flex; align-items: center; gap: 12px; }
+.drowbtn {
+  display: inline-flex; align-items: center; gap: 6px;
+  border: 0; background: transparent; padding: 2px 0;
+  font-size: 12.5px; color: var(--fg2); cursor: pointer;
+}
+.drowbtn svg { width: 10px; height: 7px; transition: transform .18s; }
+.drowbtn[aria-expanded="true"] svg { transform: rotate(180deg); }
+.drowfilter { margin-left: auto; font-size: 11.5px; color: var(--mut); display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.drawwrap { max-height: 300px; overflow: auto; margin-top: 10px; }
+.drawwrap[hidden] { display: none; }
+.drawwrap table { font-size: 12px; }
+.drawwrap th { position: sticky; top: 0; background: var(--panel); }
+.drowempty { font-size: 11.5px; color: var(--mut); margin-top: 8px; }
+.drowempty[hidden] { display: none; }
+.tag-abn { color: var(--warn); font-weight: 600; }
+.tag-ok { color: var(--mut); }
+.dend { margin-top: 14px; }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>小米运动健康 · 数据看板 v1.5.1</title>
+<title>小米运动健康 · 数据看板 v0.2.0</title>
 <link rel="stylesheet" href="./app.css"/>
 <script src="./chart.umd.min.js"></script>
 <script src="./cselect.js"></script>
@@ -66,7 +66,7 @@
   </div>
 </div>
 
-<main>
+<main id="homeView">
   <div class="toast" id="toast" hidden></div>
   <div class="hero">
     <span class="d" id="heroDate">—</span>
@@ -148,14 +148,146 @@
 <script type="module" src="./app.js"></script>
 <script src="./shell.js"></script>
 <!-- 左下角账号入口（未登录：点击登录并同步数据 / 已登录：账号 ID 与后台同步进度） -->
-<div class="acct" id="acctBar" role="button" tabindex="0" aria-live="polite">
-  <span class="acctav"><img id="acctAv" src="./assets/icons/avatar_default.png" alt=""/></span>
-  <span class="txt">
-    <b class="t1" id="acctTitle">未登录</b>
-    <span class="t2" id="acctSub">点击登录并同步数据</span>
-  </span>
-  <span class="acctprog" id="acctProg" hidden><i style="width:0%"></i></span>
-  <i class="dotx" aria-hidden="true"></i>
+<div class="dock" id="dock">
+  <div class="acct" id="acctBar" role="button" tabindex="0" aria-live="polite">
+    <span class="acctav"><img id="acctAv" src="./assets/icons/avatar_default.png" alt=""/></span>
+    <span class="txt">
+      <b class="t1" id="acctTitle">未登录</b>
+      <span class="t2" id="acctSub">点击登录并同步数据</span>
+    </span>
+    <span class="acctprog" id="acctProg" hidden><i style="width:0%"></i></span>
+    <i class="dotx" aria-hidden="true"></i>
+  </div>
+  <button class="gearbtn" id="btnSettings" type="button" title="设置中心" aria-label="设置中心">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 15.4a3.4 3.4 0 1 0 0-6.8 3.4 3.4 0 0 0 0 6.8z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      <path d="M19.4 13.9c.06-.44.06-1.36 0-1.8l1.6-1.2-1.6-2.8-1.9.7c-.36-.3-.76-.54-1.2-.72L15.9 6h-3.2l-.4 2.1c-.44.18-.84.42-1.2.72l-1.9-.7-1.6 2.8 1.6 1.2c-.06.44-.06 1.36 0 1.8l-1.6 1.2 1.6 2.8 1.9-.7c.36.3.76.54 1.2.72l.4 2.1h3.2l.4-2.1c.44-.18.84-.42 1.2-.72l1.9.7 1.6-2.8-1.6-1.2z"
+        fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+    </svg>
+  </button>
+  <span class="verbadge" id="dockVer">v0.2.0</span>
+</div>
+
+<!-- 指标详情（首页卡片下钻，SPA 视图切换，不刷新页面） -->
+<div class="detail" id="detailView" hidden>
+  <div class="dbar">
+    <button class="dback" id="dBack" type="button" title="返回看板 (Esc)">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.6 3.2L5 8l4.6 4.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>返回看板</span>
+    </button>
+    <button class="mini" id="dToday" type="button" title="回到当前选中日期">今</button>
+    <div class="dseg" id="dGrain" role="tablist" aria-label="时间粒度">
+      <button type="button" data-g="day" class="on">日</button>
+      <button type="button" data-g="week">周</button>
+      <button type="button" data-g="month">月</button>
+      <button type="button" data-g="year">年</button>
+    </div>
+    <span class="sp"></span>
+    <div class="dseg" id="dModes" role="tablist" aria-label="图表形态">
+      <button type="button" data-m="line" class="on" title="连续折线面积图">曲线</button>
+      <button type="button" data-m="range" title="区间范围柱状图（Min-Max）">区间</button>
+    </div>
+    <select id="dCompare" title="叠加对比"></select>
+  </div>
+
+  <div class="dhead">
+    <img id="dIcon" src="./assets/icons/metric_heart.webp" alt=""/>
+    <h1 id="dTitle">心率</h1>
+    <span class="dsub" id="dSub">—</span>
+    <span class="dstat" id="dStat"></span>
+  </div>
+
+  <div class="dextrema" id="dExtrema"></div>
+
+  <div class="panel dchartpanel">
+    <div class="chart dchart"><canvas id="cDetail"></canvas></div>
+    <div class="dlegend" id="dLegend"></div>
+    <div class="dzoomhint">滚轮缩放 · 按住拖动平移 · 双击复位</div>
+  </div>
+
+  <div class="drel" id="dRelated"></div>
+
+  <div class="grid2b dend">
+    <div class="panel dref" id="dRef"></div>
+    <div class="panel drows">
+      <div class="drowhead">
+        <button class="drowbtn" id="dRawToggle" type="button" aria-expanded="false">
+          <span>查看原始采样明细</span>
+          <svg viewBox="0 0 12 8" aria-hidden="true"><path d="M1.6 2.1L6 6.4L10.4 2.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <label class="drowfilter" id="dRawFilter" hidden>
+          <input type="checkbox" id="dRawAbn"/> 仅看异常值
+        </label>
+      </div>
+      <div class="tblwrap drawwrap" id="dRawWrap" hidden>
+        <table id="tRaw">
+          <thead><tr><th>时间</th><th>数值</th><th>状态</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="drowempty" id="dRawEmpty">该粒度不提供逐条采样，切到「日 / 周 / 月」查看</div>
+    </div>
+  </div>
+</div>
+
+<!-- 设置中心 -->
+<div class="setfol" id="setFold" hidden>
+  <div class="setbox" role="dialog" aria-modal="true" aria-label="设置中心">
+    <button class="lgx" id="setClose" type="button" title="关闭" aria-label="关闭">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.1 4.1L11.9 11.9M11.9 4.1L4.1 11.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+    <header class="sethead">
+      <b>设置中心</b>
+      <span>数据位置 · 备份合并 · 区间导出</span>
+    </header>
+
+    <section class="setsec">
+      <h4>数据库存放位置</h4>
+      <div class="setpath"><code id="setDbPath">—</code></div>
+      <div class="setmeta"><span id="setDbSize">—</span><span id="setDbInfo">—</span></div>
+      <div class="setbtnrow">
+        <button class="lgbtn ghost" id="setOpenDir" type="button">打开目录</button>
+        <button class="lgbtn" id="setChangeDir" type="button">更改存放目录</button>
+      </div>
+      <p class="sethint">换到 D 盘会整库复制并校验行数，成功后删除原文件；路径写进 <code>app_settings.json</code>，升级 exe 不会丢。</p>
+    </section>
+
+    <section class="setsec">
+      <h4>整库备份与合并</h4>
+      <div class="setbtnrow">
+        <button class="lgbtn" id="setBackup" type="button">导出数据库备份</button>
+        <button class="lgbtn" id="setImport" type="button">导入并合并数据库</button>
+      </div>
+      <p class="sethint">合并用 ATTACH + INSERT OR IGNORE，按日期与时间戳去重，只补空缺，不覆盖已有记录。</p>
+    </section>
+
+    <section class="setsec">
+      <h4>导出自定义日期范围</h4>
+      <div class="setrange">
+        <input type="date" id="setFrom" aria-label="开始日期"/>
+        <span class="tilde">~</span>
+        <input type="date" id="setTo" aria-label="结束日期"/>
+      </div>
+      <div class="setquick" id="setQuick">
+        <button type="button" data-q="7">最近 7 天</button>
+        <button type="button" data-q="30">最近 30 天</button>
+        <button type="button" data-q="year">本年</button>
+        <button type="button" data-q="all">全部</button>
+      </div>
+      <div class="setbtnrow">
+        <button class="lgbtn" id="exCsv" type="button">CSV 表格包</button>
+        <button class="lgbtn" id="exMd" type="button">Markdown 报告</button>
+        <button class="lgbtn" id="exJson" type="button">JSON 原始包</button>
+      </div>
+      <p class="sethint">CSV 包内含日汇总 / 睡眠明细 / 运动记录 / 生理采样四张表，开头写入 UTF-8 BOM，Excel 双击不乱码。</p>
+    </section>
+
+    <div class="setmsg" id="setMsg" hidden></div>
+    <footer class="setfoot">
+      <span>小米运动健康 · 离线数据看板</span>
+      <span class="verbadge">v0.2.0</span>
+    </footer>
+  </div>
 </div>
 
 <!-- 登录 · 同步（模态框，默认隐藏，绝不占据主屏幕） -->

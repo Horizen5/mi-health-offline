@@ -279,6 +279,21 @@ func (s *Store) Dates() []string {
 // Empty 是否空态。
 func (s *Store) Empty() bool { return s.empty }
 
+// Shutdown 放掉连接并置空：迁移/覆盖数据库文件之前必须先调用，
+// Windows 上删一个被别人打开的 db 会报 sharing violation。
+func (s *Store) Shutdown() {
+	s.qmu.Lock()
+	s.mu.Lock()
+	db := s.db
+	s.db, s.path, s.empty = nil, "", true
+	s.meta, s.cal = nil, nil
+	s.mu.Unlock()
+	if db != nil {
+		db.Close()
+	}
+	s.qmu.Unlock()
+}
+
 // Close 关闭。
 func (s *Store) Close() {
 	s.mu.Lock()

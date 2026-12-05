@@ -13,6 +13,7 @@ import (
 
 	"syncapp/internal/dash"
 	"syncapp/internal/mifit"
+	"syncapp/internal/pathx"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -100,6 +101,7 @@ type App struct {
 	imported   dash.ImportResult
 	profile    UserProfile
 	logs       []LogEntry
+	migrated   pathx.Migrated
 
 	// 历史底座合并只跑一次，同步导入前要等它结束（否则会跟写入抢库锁）
 	histOnce sync.Once
@@ -108,7 +110,16 @@ type App struct {
 
 func NewApp() *App {
 	a := &App{logs: make([]LogEntry, 0, 256), histCh: make(chan struct{})}
-	// 数据层必须在窗口加载页面之前就绪：Wails 的 OnStartup 与前端首个请求存在竞争，
+
+	// 1) 统一目录 + 从旧位置找回登录态/头像/主库，并清理桌面残留。
+	//    必须排在打开数据库之前：桌面那份 health.db 要被删掉，得先搬走再删。
+	if err := pathx.Ensure(); err != nil {
+		a.log("warn", "创建数据目录失败：%v", err)
+	}
+	mig := pathx.Migrate(a.log)
+	a.migrated = mig
+
+	// 2) 数据层必须在窗口加载页面之前就绪：Wails 的 OnStartup 与前端首个请求存在竞争，
 	// 放到构造函数里同步打开，避免看板首个 /api/health 打到空指针。
 	a.ensureStore()
 	return a
@@ -121,10 +132,14 @@ func (a *App) ensureStore() {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	debugWrite("BIND startup, exe dir=" + mifit.AppDir())
+	debugWrite("BIND startup, root=" + pathx.Root())
 
 	a.ensureStore()
-	a.log("info", "程序已启动，工作目录：%s", mifit.AppDir())
+	a.log("info", "程序已启动 v%s，数据根目录：%s", appVersion, pathx.Root())
+	if m := a.migrated; m.ConfigFrom != "" || m.DBFrom != "" || len(m.Removed) > 0 {
+		a.log("ok", "已完成旧数据迁移：登录态 %s / 主库 %s / 清理桌面 %d 项",
+			yesNo(m.ConfigFrom != ""), yesNo(m.DBFrom != ""), len(m.Removed))
+	}
 
 	// 历史底座合并放到后台：clean_health.db 有 298 MB / 227 万条采样，
 	// 同步做会卡住首屏。合并完 Reload 一次并广播，前端自己刷新出 1900+ 天。
@@ -171,9 +186,9 @@ func (a *App) startup(ctx context.Context) {
 func (a *App) ensureHistory() {
 	a.histOnce.Do(func() {
 		defer close(a.histCh)
-		target := filepath.Join(mifit.AppDir(), "health.db")
+		target := mifit.DBPath()
 		a.log("info", "正在检查历史数据底座（%s）…", target)
-		res, err := dash.EnsureHistory(mifit.AppDir(), target)
+		res, err := dash.EnsureHistory(pathx.ExeDir(), target)
 		if err != nil {
 			a.log("warn", "历史底座合并失败：%v（看板只显示已同步的日期）", err)
 			return
@@ -220,7 +235,7 @@ func (a *App) waitHistory() {
 // repairLegacyDates 启动时清掉 date < 2015-01-01 的异常记录，并在后台把
 // synced_data/*.json 重新导入一次，让这些天的数据用正确的时间戳补回来。
 func (a *App) repairLegacyDates() {
-	dbPath := filepath.Join(mifit.AppDir(), "health.db")
+	dbPath := mifit.DBPath()
 	purged, err := dash.CleanupDB(dbPath)
 	if err != nil {
 		a.log("warn", "清理历史脏数据失败：%v", err)
@@ -268,16 +283,22 @@ func (a *App) repairLegacyDates() {
 }
 
 // openStore 打开看板库并挂上 API。
-func (a *App) openStore() {
-	path := dash.ResolveDBPath(mifit.AppDir())
+func (a *App) openStore() { a.openStoreAt(mifit.DBPath()) }
+
+// openStoreAt 在指定路径打开看板库（迁移目录后要换路径重开）。
+func (a *App) openStoreAt(path string) {
 	st, err := dash.Open(path)
 	if err != nil {
 		a.log("warn", "打开看板数据库失败（按空态处理）：%v", err)
 		st, _ = dash.Open("")
 	}
 	a.mu.Lock()
+	old := a.store
 	a.store = st
 	a.mu.Unlock()
+	if old != nil && old != st {
+		old.Shutdown()
+	}
 
 	a.api = &dash.API{Store: st, Hooks: dash.Hooks{
 		LoginStatus: func() (string, string, bool) {
@@ -306,6 +327,38 @@ func (a *App) openStore() {
 			return map[string]any{"ok": true, "counts": res.Counts}, nil
 		},
 	}}
+}
+
+// reloadStore 从磁盘重开当前库（导入 / 合并 / 迁移之后调用）。
+func (a *App) reloadStore() {
+	path := mifit.DBPath()
+	a.mu.Lock()
+	st := a.store
+	a.mu.Unlock()
+	if st == nil {
+		a.openStoreAt(path)
+		return
+	}
+	if err := st.Reload(path); err != nil {
+		a.log("warn", "重新加载看板库失败：%v", err)
+	}
+}
+
+// closeStore 放掉只读连接（迁移文件之前必须先放）。
+func (a *App) closeStore() {
+	a.mu.Lock()
+	st := a.store
+	a.store = nil
+	a.mu.Unlock()
+	if st != nil {
+		st.Shutdown()
+	}
+}
+
+func (a *App) emitDataUpdated(reason string) {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "app:data-updated", map[string]any{"reason": reason})
+	}
 }
 
 // Middleware 供 Wails AssetServer 使用：/api/* 走内置看板接口。
@@ -357,8 +410,8 @@ func (a *App) AppStatus() AppStatus {
 	a.mu.Unlock()
 
 	out := AppStatus{
-		ExeDir:     mifit.AppDir(),
-		DataDir:    mifit.DataDir(),
+		ExeDir:     pathx.ExeDir(),
+		DataDir:    pathx.Root(),
 		ConfigPath: mifit.ConfigPath(),
 		Syncing:    syncing,
 		LastSync:   last,
@@ -788,7 +841,7 @@ func (a *App) runSync(sess *mifit.Session, days int) (mifit.SyncResult, error) {
 	// 把刚落盘的 JSON 汇总进看板库，界面会立刻刷出真实数据
 	a.progress(92, "正在写入看板数据库…")
 	a.waitHistory()
-	dbPath := filepath.Join(mifit.AppDir(), "health.db")
+	dbPath := mifit.DBPath()
 	imp, err := dash.ImportSynced(mifit.DataDir(), dbPath)
 	if err != nil {
 		a.log("warn", "导入看板数据库失败：%v", err)

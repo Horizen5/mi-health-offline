@@ -145,6 +145,11 @@
     if (!app) return;
     try {
       st = await app.AppStatus();
+      if (st && st.version) {
+        const v = 'v' + st.version;
+        if ($('dockVer')) $('dockVer').textContent = v;
+        if ($('setVer')) $('setVer').textContent = v;
+      }
       renderBar();
       renderPanes();
     } catch (e) {
@@ -490,6 +495,7 @@
   /* ------------------------------------------------------------ 初始化 */
 
   function bind() {
+    bindSettings();
     const bar = $('acctBar');
     bar.addEventListener('click', openModal);
     bar.addEventListener('keydown', (e) => {
@@ -655,6 +661,168 @@
     } catch (e) {
       logLine('自检异常：' + e);
     }
+  }
+
+
+  /* ------------------------------------------------------------ 设置中心 */
+
+  const SET_VERSION = '0.2.0';
+
+  function setMsg(text, kind) {
+    const el = $('setMsg');
+    if (!el) return;
+    el.hidden = !text;
+    el.textContent = text || '';
+    el.className = 'setmsg' + (kind ? ' ' + kind : '');
+  }
+
+  function sizeTxt(bytes) {
+    if (!bytes) return '—';
+    const mb = bytes / 1024 / 1024;
+    return mb >= 1024 ? (mb / 1024).toFixed(2) + ' GB' : mb.toFixed(1) + ' MB';
+  }
+
+  function ymdLocal(d) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
+  function setRangeQuick(q) {
+    const to = new Date();
+    const from = new Date();
+    if (q === '7') from.setDate(to.getDate() - 6);
+    else if (q === '30') from.setDate(to.getDate() - 29);
+    else if (q === 'year') { from.setMonth(0); from.setDate(1); }
+    else { from.setFullYear(2015); from.setMonth(0); from.setDate(1); }
+    $('setFrom').value = ymdLocal(from);
+    $('setTo').value = ymdLocal(to);
+    Array.from($('setQuick').children).forEach((b) => b.classList.toggle('on', b.dataset.q === q));
+  }
+
+  async function refreshSettings() {
+    const app = G();
+    if (!app || !app.GetSettings) { setMsg('后端未就绪，设置暂不可用', 'err'); return; }
+    try {
+      const s = await app.GetSettings();
+      $('setDbPath').textContent = s.db_path || '—';
+      $('setDbSize').textContent = sizeTxt(s.db_size);
+      $('setDbInfo').textContent = `${s.dates || 0} 天有记录 · ${(s.rows || 0).toLocaleString('zh-CN')} 行`;
+      $('setVer').textContent = 'v' + (s.version || SET_VERSION);
+      $('dockVer').textContent = 'v' + (s.version || SET_VERSION);
+    } catch (e) {
+      setMsg('读取设置失败：' + e, 'err');
+    }
+  }
+
+  async function openSettings() {
+    if (window.CSelect) window.CSelect.closeAll();
+    $('setFold').hidden = false;
+    setMsg('');
+    if (!$('setFrom').value) setRangeQuick('30');
+    await refreshSettings();
+    bindSettingsOnce();
+  }
+
+  function closeSettings() {
+    $('setFold').hidden = true;
+  }
+
+  /* 一次性动作按钮：执行期间禁用，避免连点重复复制几百 MB */
+  async function withBusy(btn, label, fn) {
+    const app = G();
+    if (!app) { setMsg('后端未就绪', 'err'); return; }
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = label;
+    try {
+      const res = await fn(app);
+      return res;
+    } catch (e) {
+      setMsg(String(e && e.message ? e.message : e), 'err');
+      return null;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = old;
+    }
+  }
+
+  let settingsBound = false;
+  function bindSettingsOnce() {
+    if (settingsBound) return;
+    settingsBound = true;
+
+    ['setOpenDir', 'setChangeDir', 'setBackup', 'setImport', 'exCsv', 'exMd', 'exJson'].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener('click', onSettingsAction);
+    });
+
+    $('setQuick').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-q]');
+      if (b) setRangeQuick(b.dataset.q);
+    });
+  }
+
+  async function onSettingsAction(e) {
+    const id = e.currentTarget.id;
+
+    if (id === 'setOpenDir') {
+      await withBusy(e.currentTarget, '打开中…', (app) => app.OpenDBDir());
+      return;
+    }
+
+    if (id === 'setChangeDir') {
+      setMsg('选择新目录后会把 health.db 整库复制过去并校验行数…');
+      const res = await withBusy(e.currentTarget, '迁移中…', (app) => app.ChangeDBDir());
+      if (!res) return;
+      await refreshSettings();
+      setMsg(`数据库已迁到 ${res.db_path}，共 ${res.dates || 0} 天`, 'ok');
+      if (window.__dash) window.__dash.refreshAll();
+      return;
+    }
+
+    if (id === 'setBackup') {
+      const res = await withBusy(e.currentTarget, '备份中…', (app) => app.ExportBackup());
+      if (!res) return;
+      setMsg(`备份完成：${res.path}（${sizeTxt(res.bytes)}）`, 'ok');
+      return;
+    }
+
+    if (id === 'setImport') {
+      setMsg('合并会按日期与时间戳去重，只补空缺，不会覆盖已有记录…');
+      const res = await withBusy(e.currentTarget, '合并中…', (app) => app.ImportDatabase());
+      if (!res) return;
+      const ins = res.inserted || {};
+      const total = res.total || 0;
+      setMsg(`合并完成：新增 ${total} 条（日汇总 ${ins.daily_summary || 0} / 采样 ${ins.vital_samples || 0} / 睡眠 ${ins.sleep_stages || 0} / 运动 ${ins.workout_records || 0}），现共 ${res.days || 0} 天`, 'ok');
+      await refreshSettings();
+      if (window.__dash) window.__dash.refreshAll();
+      return;
+    }
+
+    // 三种导出
+    const fmt = id === 'exCsv' ? 'csv' : (id === 'exMd' ? 'md' : 'json');
+    const from = $('setFrom').value;
+    const to = $('setTo').value;
+    if (!from || !to) { setMsg('请先选开始与结束日期', 'err'); return; }
+    const label = { csv: '打包中…', md: '生成中…', json: '导出中…' }[fmt];
+    const res = await withBusy(e.currentTarget, label, (app) => app.ExportRangeData(from, to, fmt));
+    if (!res) return;
+    const bits = [`已导出 ${res.format.toUpperCase()}：${res.path}`, sizeTxt(res.bytes), `${res.days} 天`];
+    if (res.note) bits.push(res.note);
+    setMsg(bits.join(' · '), 'ok');
+  }
+
+  function bindSettings() {
+    const gear = $('btnSettings');
+    if (gear) gear.addEventListener('click', openSettings);
+    const close = $('setClose');
+    if (close) close.addEventListener('click', closeSettings);
+    $('setFold').addEventListener('mousedown', (e) => {
+      if (!e.target.closest('.setbox')) closeSettings();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !$('setFold').hidden) closeSettings();
+    });
   }
 
   if (document.readyState === 'loading') {

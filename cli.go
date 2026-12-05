@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"syncapp/internal/dash"
 	"syncapp/internal/mifit"
+	"syncapp/internal/pathx"
 )
 
 // runHeadlessSync 无窗口同步：给命令行 / 计划任务用。
@@ -18,7 +18,7 @@ import (
 // days <= 0 表示增量（从本地最新时间戳往前 24 小时重叠）。
 func runHeadlessSync(days int) {
 	out := map[string]any{"exe_dir": mifit.AppDir(), "days": days}
-	dbPath := filepath.Join(mifit.AppDir(), "health.db")
+	dbPath := mifit.DBPath()
 	fail := func(stage string, err error) {
 		out["ok"] = false
 		out["stage"] = stage
@@ -28,7 +28,7 @@ func runHeadlessSync(days int) {
 	}
 
 	// 1) 历史底座：空库不被遮蔽
-	hr, err := dash.EnsureHistory(mifit.AppDir(), dbPath)
+	hr, err := dash.EnsureHistory(pathx.ExeDir(), dbPath)
 	if err != nil {
 		fail("ensure_history", err)
 	}

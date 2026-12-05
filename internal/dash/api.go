@@ -94,6 +94,10 @@ func (a *API) Handle(w http.ResponseWriter, r *http.Request) bool {
 	case path == "/api/daily_goals":
 		writeJSON(w, 200, s.DailyGoals(qStr(q, "date")))
 
+	case path == "/api/metric":
+		writeJSON(w, 200, s.MetricDetail(qStr(q, "metric"), qStr(q, "date"),
+			qStr(q, "grain"), qStr(q, "compare")))
+
 	case path == "/api/sport_records":
 		writeJSON(w, 200, s.SportRecords(qStr(q, "date"), qInt(q, "days", 60), qStr(q, "type")))
 

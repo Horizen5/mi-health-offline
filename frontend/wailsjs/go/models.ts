@@ -86,6 +86,40 @@ export namespace main {
 	        this.expires_in = source["expires_in"];
 	    }
 	}
+	export class SettingsInfo {
+	    db_path: string;
+	    db_dir: string;
+	    db_size: number;
+	    data_dir: string;
+	    sync_dir: string;
+	    config_dir: string;
+	    root_dir: string;
+	    rows: number;
+	    dates: number;
+	    version: string;
+	    migrated_at: string;
+	    desktop: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SettingsInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.db_path = source["db_path"];
+	        this.db_dir = source["db_dir"];
+	        this.db_size = source["db_size"];
+	        this.data_dir = source["data_dir"];
+	        this.sync_dir = source["sync_dir"];
+	        this.config_dir = source["config_dir"];
+	        this.root_dir = source["root_dir"];
+	        this.rows = source["rows"];
+	        this.dates = source["dates"];
+	        this.version = source["version"];
+	        this.migrated_at = source["migrated_at"];
+	        this.desktop = source["desktop"];
+	    }
+	}
 	export class SyncState {
 	    running: boolean;
 	    percent: number;

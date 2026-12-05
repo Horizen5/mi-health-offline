@@ -1,7 +1,7 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
   "name": "sync_app_go",
-  "outputfilename": "小米运动健康离线版",
+  "outputfilename": "小米运动健康离线版_v0.2.0",
   "frontend:install": "",
   "frontend:build": "",
   "frontend:dev:watcher": "",
@@ -13,7 +13,7 @@
   "info": {
     "companyName": "local",
     "productName": "小米运动健康离线版",
-    "productVersion": "1.5.1",
+    "productVersion": "0.2.0",
     "copyright": "",
     "comments": "Mi Fitness dashboard + QR login + cloud sync (offline view)"
   }

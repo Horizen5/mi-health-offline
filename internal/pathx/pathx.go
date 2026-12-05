@@ -51,6 +51,15 @@ func DesktopLog() string   { return filepath.Join(ConfigDir(), "migration.log") 
 func DefaultDB() string { return filepath.Join(DataDir(), "health.db") }
 
 // ExeDir 返回 exe 所在目录（只用于「从旧位置找回数据」和自检标记，不再往里写业务数据）。
+// PrimaryDesktop 返回当前用户桌面路径，优先注册表里的真实位置
+// （用户目录搬家后 %USERPROFILE%\Desktop 可能只是个空壳）。
+func PrimaryDesktop() string {
+	if ds := desktopDirs(); len(ds) > 0 {
+		return ds[0]
+	}
+	return ""
+}
+
 func ExeDir() string {
 	exe, err := os.Executable()
 	if err != nil {

@@ -45,7 +45,12 @@ func (a *App) settingsInfo() SettingsInfo {
 	}
 	rows, dates := int64(0), 0
 	if a.store != nil {
+		// RowCount 只读缓存；状态栏还没请求过 /api/health 时它是 0，
+		// 这里补一次统计，免得设置中心把记录数显示成 0。
 		rows = a.store.RowCount()
+		if rows == 0 {
+			_, rows = a.store.EnsureCounts()
+		}
 		dates = len(a.store.Dates())
 	}
 	return SettingsInfo{
@@ -53,6 +58,7 @@ func (a *App) settingsInfo() SettingsInfo {
 		DataDir: pathx.DataDir(), SyncDir: mifit.DataDir(), ConfigDir: pathx.ConfigDir(),
 		RootDir: pathx.Root(), Rows: rows, Dates: dates,
 		Version: appVersion, MigratedAt: st.Updated,
+		Desktop: pathx.PrimaryDesktop(),
 	}
 }
 

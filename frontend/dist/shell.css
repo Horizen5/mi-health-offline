@@ -1,6 +1,9 @@
 /* ==========================================================================
    桌面壳层（Wails）：左下角账号栏 + 登录/同步模态框
-   复用看板的 CSS 变量，深浅主题自动跟随，不引入任何新图标资源。
+   --------------------------------------------------------------------------
+   规范：Apple / Linear 极简 —— 高留白、极细边框、单色线性图标、
+        只保留一处高饱和色（小米橙主按钮）。
+        弹窗内不出现任何底层路径 / 文件名 / 终端日志（日志折叠在「查看日志」里）。
    ========================================================================== */
 
 body > main { padding-bottom: 84px; }
@@ -12,100 +15,245 @@ body > main { padding-bottom: 84px; }
 .acct {
   position: fixed; left: 18px; bottom: 18px; z-index: 40;
   display: flex; align-items: center; gap: 10px;
-  padding: 8px 16px 8px 9px;
-  background: var(--panel); border: 1px solid var(--bd);
+  padding: 7px 15px 7px 8px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  backdrop-filter: saturate(1.5) blur(10px);
+  border: 1px solid var(--ctl-bd);
   border-radius: 999px; box-shadow: var(--shadow);
   cursor: pointer; user-select: none;
-  transition: border-color .18s, transform .18s, box-shadow .18s;
+  transition: border-color .18s, transform .18s, box-shadow .18s, background .18s;
   max-width: 360px;
 }
 .acct:hover {
-  border-color: color-mix(in srgb, var(--c-brand) 45%, var(--bd));
+  background: var(--panel);
   transform: translateY(-1px);
   box-shadow: var(--shadow-lg);
 }
-.acct img { width: 28px; height: 28px; border-radius: 8px; flex: 0 0 auto; }
-.acct .txt { display: flex; flex-direction: column; line-height: 1.28; min-width: 0; }
+.acct:active { transform: translateY(0); }
+.acct:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-brand) 42%, transparent); outline-offset: 2px; }
+.acct img { width: 26px; height: 26px; border-radius: 8px; flex: 0 0 auto; display: block; }
+.acct .txt { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
 .acct .t1 { font-size: 12.5px; font-weight: 600; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .acct .t2 { font-size: 11.5px; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.acct .dotx { width: 7px; height: 7px; border-radius: 50%; background: var(--bad); flex: 0 0 auto; margin-left: 4px; }
-.acct.on .dotx { background: var(--ok); }
+.acct .dotx { width: 6px; height: 6px; border-radius: 50%; background: var(--mut); flex: 0 0 auto; margin-left: 3px; }
+.acct.on .dotx { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 16%, transparent); }
 
-/* ------------------------------------------------------------ 模态框 */
+/* ------------------------------------------------------------ 遮罩 */
 .loginfol {
   position: fixed; inset: 0; z-index: 90;
   display: flex; align-items: center; justify-content: center;
   padding: 28px;
-  background: rgba(12, 14, 18, .44);
-  animation: lgfade .16s ease-out;
+  background: rgba(12, 14, 18, .38);
+  backdrop-filter: blur(2px);
+  animation: lgfade .18s ease-out;
 }
 .loginfol[hidden] { display: none; }
 @keyframes lgfade { from { opacity: 0; } to { opacity: 1; } }
 
+/* ------------------------------------------------------------ 弹窗容器 */
 .loginbox {
-  width: 470px; max-height: 88vh; overflow: auto;
+  position: relative;
+  width: 384px; max-width: 100%;
+  max-height: 88vh; overflow: auto;
+  padding: 26px 28px 18px;
   background: var(--panel); color: var(--fg);
-  border: 1px solid var(--bd); border-radius: 18px;
-  box-shadow: var(--shadow-lg);
-  animation: lgpop .18s cubic-bezier(.2, .8, .3, 1);
+  border: 1px solid var(--ctl-bd); border-radius: 20px;
+  box-shadow: 0 2px 8px rgba(23, 24, 28, .06), 0 32px 72px -28px rgba(23, 24, 28, .34);
+  animation: lgpop .2s cubic-bezier(.2, .8, .3, 1);
+}
+html[data-theme="dark"] .loginbox {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .5), 0 32px 72px -24px rgba(0, 0, 0, .9);
 }
 @keyframes lgpop { from { transform: translateY(10px) scale(.985); opacity: .6; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .loginbox, .loginfol { animation: none; } }
 
+/* 关闭按钮：严格 32×32，× 用 flex 双向居中，绝不贴边 */
+.lgx {
+  position: absolute; top: 14px; right: 14px;
+  width: 32px; height: 32px; padding: 0; margin: 0;
+  box-sizing: border-box;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 9px;
+  background: transparent; color: var(--mut);
+  cursor: pointer; line-height: 0;
+  transition: background .16s, color .16s, border-color .16s;
+}
+.lgx svg { width: 15px; height: 15px; display: block; flex: 0 0 auto; }
+.lgx:hover {
+  background: var(--ctl-hover);
+  border-color: var(--ctl-bd);
+  color: var(--fg);
+}
+.lgx:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-brand) 42%, transparent); outline-offset: 1px; }
+
+/* ------------------------------------------------------------ 头部 */
 .lghead {
-  display: flex; align-items: center; gap: 10px;
-  padding: 15px 18px; border-bottom: 1px solid var(--bd);
+  display: flex; align-items: center; gap: 12px;
+  padding-right: 34px;
 }
-.lghead img { width: 22px; height: 22px; border-radius: 6px; }
-.lghead b { font-size: 14px; font-weight: 600; }
-.lghead .x {
-  margin-left: auto; width: 26px; height: 26px; border-radius: 8px;
-  border: 1px solid var(--bd); background: var(--panel2); color: var(--mut);
-  display: grid; place-items: center; cursor: pointer; font-size: 13px; line-height: 1;
+.lglogo {
+  width: 42px; height: 42px; border-radius: 12px; flex: 0 0 auto;
+  display: block; object-fit: contain;
 }
-.lghead .x:hover { color: var(--fg); border-color: var(--mut); }
+.lgtxt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.lgtxt b { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.lgtxt span { font-size: 12px; color: var(--mut); }
 
-.lgbody { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 13px; }
-
-.lgstate {
-  font-size: 12.5px; color: var(--fg2);
-  background: var(--panel2); border: 1px solid var(--bd);
-  border-radius: var(--r-sm); padding: 9px 12px;
+/* ------------------------------------------------------------ 面板 */
+.lgpane {
+  display: flex; flex-direction: column; align-items: center;
+  gap: 16px;
+  margin-top: 24px;
 }
-.lgstate.ok { color: var(--ok); }
-.lgstate.err { color: var(--bad); }
+.lgpane[hidden] { display: none; }
 
+/* 二维码卡片：圆角 + 柔和阴影，白底（二维码必须在白底上） */
 .lgqrwrap {
   position: relative; align-self: center;
-  width: 208px; height: 208px; border-radius: 16px;
-  background: #fff; border: 1px solid var(--bd);
+  width: 208px; height: 208px; border-radius: 18px;
+  background: #fff; border: 1px solid var(--ctl-bd);
+  box-shadow: 0 1px 2px rgba(23, 24, 28, .04), 0 12px 24px -12px rgba(23, 24, 28, .16);
   display: grid; place-items: center; overflow: hidden;
 }
 .lgqrwrap img { width: 196px; height: 196px; display: block; }
-.lgqrwrap .ph { font-size: 12px; color: #9aa0aa; text-align: center; padding: 0 18px; }
-
-.lgrow { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--fg2); }
-.lgrow select {
-  flex: 1; font: inherit; color: var(--fg); padding: 6px 10px;
-  border: 1px solid var(--bd); border-radius: 8px; background: var(--panel2);
+.lgqrwrap .ph {
+  font-size: 12px; color: #9aa0aa; text-align: center;
+  padding: 0 22px; line-height: 1.7;
 }
 
-.lgbtns { display: flex; gap: 10px; }
+/* 状态胶囊 */
+.lgpill {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 6px 13px 6px 11px; border-radius: 999px;
+  background: var(--panel2); border: 1px solid var(--ctl-bd);
+  font-size: 12px; color: var(--fg2);
+  white-space: nowrap;
+}
+.lgpill i { width: 6px; height: 6px; border-radius: 50%; background: var(--c-brand); flex: 0 0 auto; }
+
+/* ------------------------------------------------------------ 按钮 */
 .lgbtn {
-  flex: 1; padding: 9px 14px; border-radius: 10px; font: inherit; font-size: 12.5px;
-  border: 1px solid var(--bd); background: var(--panel2); color: var(--fg); cursor: pointer;
-  transition: filter .16s, opacity .16s;
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 40px; padding: 0 18px;
+  border-radius: 11px;
+  font: inherit; font-size: 13px; font-weight: 500;
+  border: 1px solid var(--ctl-bd);
+  background: var(--panel); color: var(--fg2);
+  cursor: pointer;
+  transition: background .16s, color .16s, border-color .16s, opacity .16s, transform .12s;
 }
-.lgbtn:hover:not(:disabled) { filter: brightness(.97); }
-.lgbtn:disabled { opacity: .55; cursor: default; }
-.lgbtn.p { background: var(--c-brand); border-color: var(--c-brand); color: #fff; font-weight: 600; }
+.lgbtn:hover:not(:disabled) { background: var(--ctl-hover); color: var(--fg); }
+.lgbtn:active:not(:disabled) { transform: translateY(.5px); }
+.lgbtn:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-brand) 42%, transparent); outline-offset: 1px; }
+.lgbtn:disabled { opacity: .5; cursor: default; }
 
-.lglog {
-  margin: 0; padding: 10px 12px; max-height: 132px; overflow: auto;
-  font: 11.5px/1.55 ui-monospace, "Cascadia Mono", Consolas, monospace;
+/* 次要风格：刷新二维码（灰底细边，明显低于主按钮） */
+.lgbtn.ghost {
+  height: 34px; padding: 0 15px;
+  font-size: 12.5px; font-weight: 400;
   color: var(--fg2); background: var(--panel2);
-  border: 1px solid var(--bd); border-radius: var(--r-sm);
-  white-space: pre-wrap; word-break: break-all;
+  border-color: var(--ctl-bd);
 }
-.lglog:empty { display: none; }
+.lgbtn.ghost:hover:not(:disabled) {
+  color: var(--fg); background: var(--ctl-hover); border-color: var(--ctl-bd);
+}
 
-.lgfoot { font-size: 11px; color: var(--mut); line-height: 1.6; }
+/* 主按钮：唯一的高饱和色，居中 */
+.lgbtn.primary {
+  width: 100%; max-width: 272px;
+  height: 42px; margin: 2px auto 0;
+  font-size: 13.5px; font-weight: 600;
+  color: #fff; background: var(--c-brand); border-color: var(--c-brand);
+  box-shadow: 0 6px 16px -8px rgba(255, 106, 0, .6);
+}
+.lgbtn.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--c-brand) 92%, #000);
+  color: #fff; border-color: transparent;
+}
+
+/* ------------------------------------------------------------ 已登录：账号卡 */
+.lgacct {
+  width: 100%;
+  display: flex; align-items: center; gap: 12px;
+  padding: 13px 14px;
+  background: var(--panel2);
+  border: 1px solid var(--ctl-bd); border-radius: 14px;
+}
+.lgacct img { width: 36px; height: 36px; border-radius: 10px; flex: 0 0 auto; display: block; }
+.lgacctxt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.lgacctxt b { font-size: 13px; font-weight: 600; letter-spacing: -.01em; word-break: break-all; }
+.lgacctxt span { font-size: 11.5px; color: var(--mut); }
+.lgdot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--ok);
+  margin-left: auto; flex: 0 0 auto;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 14%, transparent);
+}
+
+/* 同步范围：轻量分段选择器 */
+.lglabel {
+  align-self: flex-start;
+  font-size: 11px; color: var(--mut); letter-spacing: .06em;
+}
+.lgdays {
+  width: 100%; display: flex; gap: 3px;
+  padding: 3px; border-radius: 12px;
+  background: var(--bg2);
+}
+.lgdays button {
+  flex: 1 1 0; height: 32px; padding: 0;
+  border: 0; border-radius: 9px; background: transparent;
+  font: inherit; font-size: 12.5px; color: var(--mut);
+  cursor: pointer; transition: background .16s, color .16s, box-shadow .16s;
+}
+.lgdays button:hover { color: var(--fg2); }
+.lgdays button.on {
+  color: var(--fg); background: var(--panel);
+  box-shadow: 0 1px 2px rgba(23, 24, 28, .06);
+}
+html[data-theme="dark"] .lgdays button.on { background: var(--panel2); }
+
+/* ------------------------------------------------------------ 状态提示（极简一行） */
+.lgmsg {
+  margin-top: 14px;
+  font-size: 12px; line-height: 1.6;
+  color: var(--mut); text-align: center;
+}
+.lgmsg.ok { color: var(--ok); }
+.lgmsg.err { color: var(--bad); }
+
+/* ------------------------------------------------------------ 底部 */
+.lgfoot {
+  display: flex; align-items: center; gap: 12px;
+  margin-top: 18px; padding-top: 14px;
+  border-top: 1px solid var(--bd2);
+}
+.lghint {
+  flex: 1 1 auto;
+  font-size: 11.5px; color: var(--mut); line-height: 1.5;
+}
+.lgmore {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 2px; border: 0; background: transparent;
+  font: inherit; font-size: 11.5px; color: var(--mut);
+  cursor: pointer; transition: color .16s;
+}
+.lgmore:hover { color: var(--fg2); }
+.lgmore svg {
+  width: 10px; height: 7px; display: block;
+  transition: transform .18s ease;
+}
+.lgmore[aria-expanded="true"] svg { transform: rotate(180deg); }
+.lgmore[aria-expanded="true"] { color: var(--fg2); }
+
+/* 折叠日志：默认收起 */
+.lglog {
+  margin: 10px 0 0; padding: 10px 12px; max-height: 148px; overflow: auto;
+  font: 11px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--mut); background: var(--panel2);
+  border: 1px solid var(--ctl-bd); border-radius: 10px;
+  white-space: pre-wrap; word-break: break-all;
+  animation: lgfold .16s ease-out;
+}
+@keyframes lgfold { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.lglog:empty { display: none; }

@@ -1034,7 +1034,7 @@ async function init() {
   $('dotSrc').className = 'dot';
   $('txtSrc').textContent = `本地 SQLite · ${num(health.rows)} 行`;
   $('footSrc').textContent =
-    `数据源：${health.db_name} · 日汇总 ${num(health.counts.daily_summary)} 行 / 采样 ${num(health.counts.vital_samples)} 行 / ` +
+    `本机健康数据 · 日汇总 ${num(health.counts.daily_summary)} 行 / 采样 ${num(health.counts.vital_samples)} 行 / ` +
     `睡眠 ${num(health.counts.sleep_stages)} 行 / 运动 ${num(health.counts.workout_records)} 行`;
   $('footRows').textContent = `最新采样 ${health.latest_vital_date} · 最新日汇总 ${health.latest_daily_date}`;
 

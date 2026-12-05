@@ -52,6 +52,11 @@
   --r-lg: 20px;
   --r-md: 14px;
   --r-sm: 10px;
+
+  /* 顶栏控件：极细边框（Apple / Linear 质感） */
+  --ctl-bd: rgba(0, 0, 0, .08);
+  --ctl-bg: #ffffff;
+  --ctl-hover: #f5f6f8;
 }
 
 html[data-theme="dark"] {
@@ -68,6 +73,10 @@ html[data-theme="dark"] {
   --st-awake: #3a414d;
   --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 12px 28px -16px rgba(0, 0, 0, .7);
   --shadow-lg: 0 2px 6px rgba(0, 0, 0, .4), 0 24px 48px -24px rgba(0, 0, 0, .85);
+
+  --ctl-bd: rgba(255, 255, 255, .10);
+  --ctl-bg: #1e222a;
+  --ctl-hover: #252a33;
 }
 
 * { box-sizing: border-box; }
@@ -126,7 +135,6 @@ select, button {
 select:hover, button:hover { border-color: var(--c-brand); color: var(--c-brand); }
 select:focus-visible, button:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-brand) 50%, transparent); outline-offset: 1px; }
 button.icon { padding: 7px 9px; font-size: 14px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
-button.icon img { display: block; }
 
 /* 官方图标日/夜两版：浅色主题用日间版，深色主题换夜间版 */
 .i-d { display: inline-block; }
@@ -324,6 +332,111 @@ button.mini:hover { border-color: var(--c-brand); color: var(--c-brand); }
   border-color: var(--c-brand); color: var(--c-brand);
   background: color-mix(in srgb, var(--c-brand) 8%, var(--panel));
 }
+
+/* ==========================================================================
+   顶栏控件统一规范（Apple / Linear 极简）
+   5 个控件：日期选择器 / 「今」/ 日历 / 范围选择器 / 主题切换
+   统一 36px 高度、10px 圆角、1px 极细边框、同一视觉重量的单色线性图标
+   ========================================================================== */
+.ctl > button,
+.ctl > .sel {
+  height: 36px;
+  border: 1px solid var(--ctl-bd);
+  border-radius: 10px;
+  background: var(--ctl-bg);
+  color: var(--fg2);
+  transition: background .16s, border-color .16s, color .16s;
+}
+.ctl > button {
+  min-width: 36px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  line-height: 1;
+  letter-spacing: .01em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+.ctl > button:hover,
+.ctl > .sel:hover {
+  background: var(--ctl-hover);
+  border-color: var(--ctl-bd);
+  color: var(--fg);
+}
+.ctl > button:active { transform: translateY(.5px); }
+.ctl > button:focus-visible,
+.ctl > .sel:focus-within {
+  outline: 2px solid color-mix(in srgb, var(--c-brand) 42%, transparent);
+  outline-offset: 1px;
+}
+.ctl > button:disabled { opacity: .5; cursor: default; }
+
+/* 原生 select 彻底重绘：去掉系统外观，套一层胶囊 + 官方细线条箭头 */
+.ctl > .sel {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.ctl > .sel select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  height: 100%;
+  margin: 0;
+  padding: 0 30px 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  line-height: 1;
+  cursor: pointer;
+  outline: none;
+  min-width: 96px;
+}
+.ctl > .sel select::-ms-expand { display: none; }
+.ctl > .sel .cv {
+  position: absolute;
+  right: 11px;
+  width: 12px;
+  height: 8px;
+  color: var(--mut);
+  pointer-events: none;
+  transition: color .16s;
+}
+.ctl > .sel:hover .cv { color: var(--fg2); }
+
+/* 日历按钮：标准 36×36 正方形，内部图标严格居中；
+   日/夜两版官方图标各自只在对应主题下渲染（旧规则被 button.icon img 的
+   高特异性覆盖，导致夜间白色图标在浅色主题下也被画出来 → 右侧一块空白） */
+.ctl > .calbtn {
+  width: 36px;
+  min-width: 36px;
+  padding: 0;
+}
+.calbtn img { display: none; }
+html:not([data-theme="dark"]) .calbtn img.i-d { display: block; }
+html[data-theme="dark"] .calbtn img.i-n { display: block; }
+.calbtn img { width: 16px; height: 16px; object-fit: contain; }
+
+/* 主题切换：与日历图标同一视觉语言（1.75px 细描边、单色、跟随文字色） */
+.ctl > .themebtn { width: 36px; min-width: 36px; padding: 0; }
+.themebtn svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.themebtn .ic-sun { display: none; }
+html[data-theme="dark"] .themebtn .ic-moon { display: none; }
+html[data-theme="dark"] .themebtn .ic-sun { display: block; }
+
 
 /* ------------------------------------------------------------ 浮层 */
 .calfold { position: fixed; inset: 0; z-index: 60; }

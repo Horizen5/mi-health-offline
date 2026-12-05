@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>小米运动健康 · 数据看板 v1.1.0</title>
+<title>小米运动健康 · 数据看板 v1.2.0</title>
 <link rel="stylesheet" href="./app.css"/>
 <link rel="preload" href="./assets/fonts/MiSansVF.ttf" as="font" type="font/ttf" crossorigin/>
 <script src="./chart.umd.min.js"></script>
@@ -12,24 +12,32 @@
 <body>
 
 <div class="top"><div class="in">
-  <div class="brand"><img class="logo" src="./assets/icons/app_logo.png" alt="小米运动健康" width="30" height="30"/><span>小米运动健康</span><span class="sub">数据看板</span></div>
+  <div class="brand"><img class="logo" src="./assets/icons/mi_app_icon.png" alt="小米运动健康" width="30" height="30"/><span>小米运动健康</span><span class="sub">数据看板</span></div>
   <span class="pill" id="pillSrc"><span class="dot" id="dotSrc"></span><span id="txtSrc">连接中…</span></span>
   <span class="pill" id="pillUpd"><span id="txtUpd">—</span></span>
   <span class="sp"></span>
   <div class="ctl">
-    <select id="date" title="选择日期"></select>
+    <label class="sel" title="选择日期">
+      <select id="date" aria-label="选择日期"></select>
+      <svg class="cv" viewBox="27 33 36 24" aria-hidden="true"><path d="M58.5,38.5L45.5,51.5L32.5,38.5" fill="none" stroke="currentColor" stroke-width="5.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </label>
     <button id="btnToday" class="mini" title="跳到最新有数据的日期">今</button>
     <button id="btnCal" class="icon calbtn" title="历史数据日历" aria-expanded="false">
-      <img class="i-d" src="./assets/icons/ui_calendar_day.png" alt="" width="16" height="16"/>
-      <img class="i-n" src="./assets/icons/ui_calendar_night.png" alt="" width="16" height="16"/>
+      <img class="i-d" src="./assets/icons/ui_calendar_day.png" alt="" width="16" height="16"/><img class="i-n" src="./assets/icons/ui_calendar_night.png" alt="" width="16" height="16"/>
     </button>
-    <select id="range" title="时间范围">
-      <option value="24">近 24 小时</option>
-      <option value="72">近 3 天</option>
-      <option value="168" selected>近 7 天</option>
-      <option value="720">近 30 天</option>
-    </select>
-    <button id="btnTheme" class="icon" title="切换深浅主题"><img src="./assets/icons/ui_theme.svg" alt="" width="16" height="16"/></button>
+    <label class="sel" title="时间范围">
+      <select id="range" aria-label="时间范围">
+        <option value="24">近 24 小时</option>
+        <option value="72">近 3 天</option>
+        <option value="168" selected>近 7 天</option>
+        <option value="720">近 30 天</option>
+      </select>
+      <svg class="cv" viewBox="27 33 36 24" aria-hidden="true"><path d="M58.5,38.5L45.5,51.5L32.5,38.5" fill="none" stroke="currentColor" stroke-width="5.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </label>
+    <button id="btnTheme" class="icon themebtn" title="切换深浅主题">
+      <svg class="ic-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 14.3A8.6 8.6 0 1 1 9.7 3.4a6.9 6.9 0 0 0 10.9 10.9z"/></svg>
+      <svg class="ic-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.1"/><path d="M12 2.7v2.2M12 19.1v2.2M2.7 12h2.2M19.1 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4L17 7M7 17l-1.6 1.6"/></svg>
+    </button>
   </div>
 </div></div>
 
@@ -141,7 +149,7 @@
   <div class="foot">
     <span id="footSrc">—</span>
     <span id="footRows"></span>
-    <span id="footNote">数据来源：本机 SQLite（<code>health.db</code> / <code>clean_health.db</code>）· 云端同步仅在你点击「立即同步」时发生</span>
+    <span id="footNote">数据来源：本机健康数据库 · 云端同步仅在你点击「立即同步」时发生</span>
   </div>
 </main>
 
@@ -149,7 +157,7 @@
 <script src="./shell.js"></script>
 <!-- 左下角账号入口（未登录：点击登录并同步数据 / 已登录：账号 ID 与同步状态） -->
 <div class="acct" id="acctBar" role="button" tabindex="0">
-  <img src="./assets/icons/app_logo.png" alt="小米运动健康"/>
+  <img src="./assets/icons/mi_app_icon.png" alt="小米运动健康"/>
   <span class="txt">
     <b class="t1" id="acctTitle">未登录</b>
     <span class="t2" id="acctSub">点击登录并同步数据</span>
@@ -157,36 +165,61 @@
   <i class="dotx" aria-hidden="true"></i>
 </div>
 
-<!-- 扫码登录 · 同步（模态框，默认隐藏，绝不占据主屏幕） -->
+<!-- 登录 · 同步（模态框，默认隐藏，绝不占据主屏幕） -->
 <div class="loginfol" id="loginFold" hidden>
-  <div class="loginbox" role="dialog" aria-modal="true" aria-label="扫码登录与同步">
-    <div class="lghead">
-      <img src="./assets/icons/app_logo.png" alt=""/>
-      <b>扫码登录 · 同步小米运动健康</b>
-      <button class="x" id="lgClose" title="关闭" aria-label="关闭">✕</button>
-    </div>
-    <div class="lgbody">
-      <div class="lgstate" id="lgState">正在检查登录状态…</div>
+  <div class="loginbox" role="dialog" aria-modal="true" aria-label="登录并同步小米运动健康">
+    <button class="lgx" id="lgClose" type="button" title="关闭" aria-label="关闭">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.1 4.1L11.9 11.9M11.9 4.1L4.1 11.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+
+    <header class="lghead">
+      <img class="lglogo" src="./assets/icons/mi_app_icon.png" alt="小米运动健康"/>
+      <div class="lgtxt">
+        <b>小米运动健康</b>
+        <span id="lgSub">扫码登录后即可同步</span>
+      </div>
+    </header>
+
+    <!-- 未登录：只有二维码 -->
+    <section class="lgpane" id="lgPaneGuest">
       <div class="lgqrwrap">
         <img id="lgQR" alt="小米账号登录二维码" hidden/>
-        <div class="ph" id="lgQRph">二维码准备中…</div>
+        <div class="ph" id="lgQRph">正在生成二维码…</div>
       </div>
-      <div class="lgrow">
-        <label for="lgDays">同步范围</label>
-        <select id="lgDays">
-          <option value="7">最近 7 天</option>
-          <option value="30" selected>最近 30 天</option>
-          <option value="90">最近 90 天</option>
-          <option value="0">全部（最多 365 天）</option>
-        </select>
+      <span class="lgpill"><i aria-hidden="true"></i>请使用小米运动健康 App 扫码</span>
+      <button class="lgbtn ghost" id="lgGen" type="button">刷新二维码</button>
+    </section>
+
+    <!-- 已登录：账号卡 + 同步范围 + 主按钮 -->
+    <section class="lgpane" id="lgPaneUser" hidden>
+      <div class="lgacct">
+        <img src="./assets/icons/mi_app_icon.png" alt=""/>
+        <div class="lgacctxt">
+          <b id="lgUid">—</b>
+          <span id="lgUsub">已连接小米运动健康云端</span>
+        </div>
+        <i class="lgdot" aria-hidden="true"></i>
       </div>
-      <div class="lgbtns">
-        <button class="lgbtn" id="lgGen">刷新二维码</button>
-        <button class="lgbtn p" id="lgSync">立即同步</button>
+      <div class="lglabel">同步范围</div>
+      <div class="lgdays" id="lgDays" role="radiogroup" aria-label="同步范围">
+        <button type="button" data-v="7">7 天</button>
+        <button type="button" data-v="30" class="on">30 天</button>
+        <button type="button" data-v="90">90 天</button>
+        <button type="button" data-v="0">全部</button>
       </div>
-      <pre class="lglog" id="lgLog"></pre>
-      <div class="lgfoot">同步数据写入 exe 同级目录的 <code>synced_data/</code>，并汇总进 <code>health.db</code> 供看板读取；登录态加密保存在 <code>sync_config.json</code>，下次打开免扫码。</div>
-    </div>
+      <button class="lgbtn primary" id="lgSync" type="button">立即同步</button>
+    </section>
+
+    <div class="lgmsg" id="lgState" hidden></div>
+
+    <footer class="lgfoot">
+      <span class="lghint" id="lgHint">扫码后自动同步最近 30 天健康数据</span>
+      <button class="lgmore" id="lgLogBtn" type="button" aria-expanded="false">
+        <span>查看日志</span>
+        <svg viewBox="0 0 12 8" aria-hidden="true"><path d="M1.6 2.1L6 6.4L10.4 2.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </footer>
+    <pre class="lglog" id="lgLog" hidden></pre>
   </div>
 </div>
 </body>

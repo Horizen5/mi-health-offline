@@ -1,35 +1,58 @@
 /* ==========================================================================
-   桌面壳层逻辑：左下角账号栏 + 二维码登录 + 同步
+   桌面壳层逻辑：左下角账号栏 + 登录/同步模态框
+   --------------------------------------------------------------------------
    与看板（app.js）解耦，只通过 window.__dash 触发刷新。
+   弹窗严格区分「未登录 / 已登录」两种形态：
+     未登录 → 只有二维码 + 状态胶囊 + 次要的「刷新二维码」
+     已登录 → 账号卡 + 同步范围分段器 + 居中橙色「立即同步」
+   日志默认收起，只由「查看日志」折叠开关展开。
    ========================================================================== */
 (function () {
   const $ = (id) => document.getElementById(id);
   const G = () => (window.go && window.go.main && window.go.main.App) || null;
 
-  let st = null;          // 最近一次 AppStatus
-  let pollTimer = 0;      // 扫码状态轮询
-  let busy = false;       // 同步进行中
+  const QR_TTL = 4.5 * 60 * 1000;   // 二维码有效期（服务端约 5 分钟），期内不重复申请
 
-  function nowHM() {
-    return new Date().toLocaleTimeString('zh-CN', { hour12: false });
-  }
+  let st = null;        // 最近一次 AppStatus
+  let pollTimer = 0;    // 扫码状态轮询
+  let busy = false;     // 同步进行中
+  let qrBusy = false;   // 二维码申请中（单飞，防止连点/定时器叠加重复刷新）
+  let qrSeq = 0;        // 申请序号，丢弃过期回包
+  let qrAt = 0;         // 本次二维码生成时间
+  let autoSynced = false;
+
+  const nowHM = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
+
+  /* ------------------------------------------------------------ 日志（折叠） */
 
   function logLine(text) {
     const box = $('lgLog');
     if (!box) return;
     const line = `[${nowHM()}] ${text}`;
-    box.textContent = box.textContent ? box.textContent + '\n' + line : line;
+    box.textContent = box.textContent ? `${box.textContent}\n${line}` : line;
     box.scrollTop = box.scrollHeight;
-    while (box.textContent.split('\n').length > 220) {
-      box.textContent = box.textContent.split('\n').slice(1).join('\n');
-    }
+    const lines = box.textContent.split('\n');
+    if (lines.length > 220) box.textContent = lines.slice(-220).join('\n');
+    // 注意：这里绝不主动展开日志，展开与否完全交给用户
+  }
+
+  function toggleLog(force) {
+    const box = $('lgLog');
+    const btn = $('lgLogBtn');
+    if (!box || !btn) return;
+    const open = typeof force === 'boolean' ? force : box.hidden;
+    box.hidden = !open;
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) box.scrollTop = box.scrollHeight;
   }
 
   function setState(text, kind) {
     const el = $('lgState');
     if (!el) return;
-    el.textContent = text;
-    el.className = 'lgstate' + (kind ? ' ' + kind : '');
+    const t = (text || '').trim();
+    el.textContent = t;
+    el.className = 'lgmsg' + (kind ? ' ' + kind : '');
+    el.hidden = t === '';
   }
 
   function fmtTime(iso) {
@@ -40,19 +63,21 @@
     return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
 
+  const isLoggedIn = () => !!(st && st.logged_in);
+
   /* ------------------------------------------------------------ 账号栏 */
 
   function renderBar() {
     const bar = $('acctBar');
     if (!bar || !st) return;
-    const logged = !!st.logged_in;
+    const logged = isLoggedIn();
     bar.classList.toggle('on', logged);
-    $('acctTitle').textContent = logged ? '小米账号 ' + st.user_id : '未登录';
+    $('acctTitle').textContent = logged ? `小米账号 ${st.user_id}` : '未登录';
     $('acctSub').textContent = logged
-      ? (st.last_sync ? '已同步 ' + fmtTime(st.last_sync) : '点击同步数据')
+      ? (st.last_sync ? `已同步 ${fmtTime(st.last_sync)}` : '点击同步数据')
       : '点击登录并同步数据';
     bar.title = logged
-      ? `账号 ${st.user_id} · 数据库 ${st.db_path || '空'} · v${st.version}`
+      ? `账号 ${st.user_id} · 版本 v${st.version}`
       : '点击扫码登录小米运动健康';
   }
 
@@ -62,8 +87,34 @@
     try {
       st = await app.AppStatus();
       renderBar();
+      renderPanes();
     } catch (e) {
       console.warn('AppStatus 失败', e);
+    }
+  }
+
+  /* ------------------------------------------------------------ 形态切换 */
+
+  function renderPanes() {
+    const logged = isLoggedIn();
+    const guest = $('lgPaneGuest');
+    const user = $('lgPaneUser');
+    if (!guest || !user) return;
+
+    guest.hidden = logged;
+    user.hidden = !logged;
+
+    $('lgSub').textContent = logged ? '已登录，可同步云端数据' : '扫码登录后即可同步';
+    $('lgHint').textContent = logged
+      ? '点击后拉取云端数据，仅保存在本机'
+      : '扫码后自动同步最近 30 天健康数据';
+    if (logged) {
+      $('lgUid').textContent = `账号 ${st.user_id}`;
+      $('lgUsub').textContent = st.last_sync
+        ? `上次同步 ${fmtTime(st.last_sync)}`
+        : '已连接小米运动健康云端';
+      stopPoll();
+      setState('');
     }
   }
 
@@ -86,61 +137,117 @@
         if (!s) return;
         if (s.logged_in) {
           stopPoll();
-          setState(`登录成功：账号 ${s.user_id}，可以开始同步了`, 'ok');
-          logLine(`登录成功，账号 ${s.user_id}`);
           await refreshStatus();
+          renderPanes();
+          setState(`已登录：账号 ${s.user_id}`, 'ok');
+          logLine(`登录成功，账号 ${s.user_id}`);
+          if (!autoSynced) {
+            autoSynced = true;
+            setTimeout(() => { if (isLoggedIn() && !busy) doSync(); }, 700);
+          }
           return;
         }
-        if (s.message) setState(s.message, s.status === 'failed' ? 'err' : '');
-        if (s.status === 'expired' || s.status === 'failed') {
+        if (s.status === 'expired') {
           stopPoll();
-          if (s.status === 'failed') logLine('登录失败：' + s.message);
+          qrAt = 0;                       // 过期后允许重新申请
+          setState('二维码已过期，请点击「刷新二维码」', 'err');
+          $('lgQR').hidden = true;
+          $('lgQRph').hidden = false;
+          $('lgQRph').textContent = '二维码已过期';
+        } else if (s.status === 'failed') {
+          stopPoll();
+          setState(s.message || '扫码登录失败，请重试', 'err');
+        } else if (s.message && !s.logged_in) {
+          // 扫码进行中的普通提示不占版面，交给状态胶囊表达
+          logLine(s.message);
         }
       } catch (e) {
         stopPoll();
-        setState('查询扫码状态失败：' + e, 'err');
+        setState('查询扫码状态失败，请重试', 'err');
+        logLine('查询扫码状态失败：' + e);
       }
     }, 1600);
   }
 
-  async function genQR() {
+  /**
+   * 生成二维码。
+   * 关键修复：同一枚二维码在有效期内不重复申请 —— 旧实现在弹窗每次打开、
+   * 每次状态轮询回包、每次误触时都会重新申请，表现为二维码每隔十来秒
+   * 自己刷新一次（图片闪烁、手机扫码失效）。现在用「单飞 + 序号 + 有效期」
+   * 三重约束：同时在途只允许一次，过期回包直接丢弃，有效期内直接复用。
+   */
+  async function genQR(force) {
     const app = G();
     if (!app) return;
+    if (qrBusy) return;
+
+    const img = $('lgQR');
+    if (!force && qrAt && Date.now() - qrAt < QR_TTL && img && img.src && !img.hidden) {
+      startPoll();          // 复用现有二维码，只恢复状态轮询
+      return;
+    }
+
+    qrBusy = true;
+    const seq = ++qrSeq;
     const btn = $('lgGen');
-    btn.disabled = true;
-    setState('正在向小米账号服务申请二维码…');
+    if (btn) btn.disabled = true;
+    setState('正在生成二维码…');
     try {
       const qr = await app.GetLoginQRCode();
-      const img = $('lgQR');
+      if (seq !== qrSeq) return;          // 已被更新的请求取代，丢弃
       img.src = qr.image;
       img.hidden = false;
       $('lgQRph').hidden = true;
-      setState('请用「小米运动健康」App 扫码，并在手机上确认登录');
+      $('lgQRph').textContent = '二维码准备中…';
+      qrAt = Date.now();
+      setState('');
       logLine('二维码已生成，等待扫码（有效期约 5 分钟）');
       startPoll();
     } catch (e) {
-      setState('获取二维码失败：' + e, 'err');
+      if (seq !== qrSeq) return;
+      qrAt = 0;
+      setState('二维码生成失败，请点击刷新重试', 'err');
       logLine('获取二维码失败：' + e);
+      $('lgQRph').hidden = false;
+      $('lgQRph').textContent = '生成失败，请重试';
     } finally {
-      btn.disabled = false;
+      if (seq === qrSeq) {
+        qrBusy = false;
+        if (btn) btn.disabled = false;
+      }
     }
   }
 
   /* ------------------------------------------------------------ 同步 */
 
+  function getDays() {
+    const on = document.querySelector('#lgDays button.on');
+    const v = on ? Number(on.dataset.v) : 30;
+    return Number.isFinite(v) ? v : 30;
+  }
+
+  function setDays(v) {
+    document.querySelectorAll('#lgDays button').forEach((b) => {
+      b.classList.toggle('on', Number(b.dataset.v) === Number(v));
+    });
+  }
+
   async function doSync() {
     const app = G();
     if (!app || busy) return;
-    if (!st || !st.logged_in) {
-      setState('请先扫码登录，再同步数据', 'err');
+    if (!isLoggedIn()) {
+      setState('请先扫码登录', 'err');
       return;
     }
-    const days = Number($('lgDays').value || 30);
+    const days = getDays();
     busy = true;
-    $('lgSync').disabled = true;
-    $('lgGen').disabled = true;
-    setState(`正在同步最近 ${days} 天数据，请稍候…`);
-    logLine(`开始同步（${days} 天）`);
+    const syncBtn = $('lgSync');
+    const genBtn = $('lgGen');
+    if (syncBtn) { syncBtn.disabled = true; syncBtn.textContent = '同步中…'; }
+    if (genBtn) genBtn.disabled = true;
+    setState(days > 0 ? `正在同步最近 ${days} 天数据…` : '正在同步全部数据，请稍候…');
+    logLine(`开始同步（${days > 0 ? days + ' 天' : '全部'}）`);
+    autoSynced = true;
     try {
       const res = await app.SyncHealthData(days);
       const c = (res && res.counts) || {};
@@ -152,7 +259,6 @@
       setState('同步完成，正在刷新看板…', 'ok');
       await refreshStatus();
 
-      // 重新打开看板并定位到最新有数据的一天（日期下拉也会重新生成）
       try {
         const h = await fetch('/api/health', { cache: 'no-store' }).then((r) => r.json());
         const latest = h && h.default_date;
@@ -168,8 +274,8 @@
       logLine('同步失败：' + e);
     } finally {
       busy = false;
-      $('lgSync').disabled = false;
-      $('lgGen').disabled = false;
+      if (syncBtn) { syncBtn.disabled = false; syncBtn.textContent = '立即同步'; }
+      if (genBtn) genBtn.disabled = false;
     }
   }
 
@@ -178,10 +284,12 @@
   function openModal() {
     $('loginFold').hidden = false;
     refreshStatus().then(() => {
-      if (st && st.logged_in) {
-        setState(`已登录（账号 ${st.user_id}），选择天数后点击「立即同步」`, 'ok');
+      renderPanes();
+      if (isLoggedIn()) {
+        if (!st.last_sync) setState('已登录，点击「立即同步」拉取云端数据', 'ok');
+        else setState('');
       } else {
-        genQR();
+        genQR(false);
       }
     });
   }
@@ -194,13 +302,25 @@
   /* ------------------------------------------------------------ 初始化 */
 
   function bind() {
-    $('acctBar').addEventListener('click', openModal);
+    const bar = $('acctBar');
+    bar.addEventListener('click', openModal);
+    bar.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openModal(); }
+    });
+
     $('loginFold').addEventListener('mousedown', (e) => {
       if (!e.target.closest('.loginbox')) closeModal();
     });
     $('lgClose').addEventListener('click', closeModal);
-    $('lgGen').addEventListener('click', genQR);
+    $('lgGen').addEventListener('click', () => genQR(true));
     $('lgSync').addEventListener('click', doSync);
+    $('lgLogBtn').addEventListener('click', () => toggleLog());
+
+    $('lgDays').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-v]');
+      if (b) setDays(b.dataset.v);
+    });
+
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !$('loginFold').hidden) closeModal();
     });
@@ -219,32 +339,32 @@
     bind();
     await refreshStatus();
     if (!G()) {
-      setState('后端绑定未就绪（window.go 不存在）', 'err');
+      setState('后端尚未就绪，登录与同步暂不可用', 'err');
       logLine('未检测到 Wails 绑定，登录/同步不可用');
     }
-    // 自检打点：让无人值守验收能确认壳层与账号栏都活着
     try {
       const app = G();
-      if (app) { autoTest(app); }
       if (app) {
         app.FrontendReady(JSON.stringify({
           stage: 'shell-ready',
-          loggedIn: !!(st && st.logged_in),
-          user: st ? st.user_id : '',
+          loggedIn: isLoggedIn(),
           dbRows: st ? st.db_rows : 0,
-          size: window.innerWidth + 'x' + window.innerHeight,
+          size: `${window.innerWidth}x${window.innerHeight}`,
           cards: document.querySelectorAll('.card').length,
           rings: document.querySelectorAll('.ring').length,
+          topH: [...document.querySelectorAll('.ctl > *')].map((n) => n.offsetHeight),
+          logHidden: $('lgLog').hidden,
         }));
+        // 自检放在最后：它会覆盖就绪标记，写入更完整的弹窗 / 顶栏几何信息
+        await autoTest(app);
       }
     } catch (e) { /* ignore */ }
   }
 
-  // 界面自检：exe 同级存在 ui_autotest.flag 时，自动打开弹窗并出码，把结果写进就绪标记
+  /* 界面自检：exe 同级存在 ui_autotest.flag 时自动开弹窗出码，结果写就绪标记 */
   async function autoTest(app) {
     try {
       if (!(await app.UIAutoTest())) return;
-      logLine('自检：自动打开登录弹窗');
       openModal();
       const deadline = Date.now() + 12000;
       let qrW = 0;
@@ -253,24 +373,34 @@
         if (img && !img.hidden && img.naturalWidth > 0) { qrW = img.naturalWidth; break; }
         await new Promise((r) => setTimeout(r, 300));
       }
-      const ok = qrW > 100 && !$('loginFold').hidden;
-      setState(ok ? `自检通过：二维码 ${qrW}px` : '自检失败：二维码未生成', ok ? 'ok' : 'err');
-      logLine(ok ? `自检通过，二维码 ${qrW}px` : '自检失败');
-      let api = null;
-      try { api = await fetch('/api/health', { cache: 'no-store' }).then((r) => r.json()); } catch (e) { api = { err: String(e) }; }
+      const guestVisible = !$('lgPaneGuest').hidden;
+      const ok = qrW > 100 && !$('loginFold').hidden && guestVisible;
+
+      // 顺带量一下 5 个顶栏控件的实际几何，确认 36px 统一
+      const ctl = [...document.querySelectorAll('.ctl > *')].map((n) => ({
+        id: n.id || n.className,
+        w: n.offsetWidth,
+        h: n.offsetHeight,
+      }));
+      const cal = $('btnCal');
+      const closeBox = $('lgClose').getBoundingClientRect();
+
       app.FrontendReady(JSON.stringify({
         stage: ok ? 'autotest-ok' : 'autotest-fail',
         qrPx: qrW,
         modalOpen: !$('loginFold').hidden,
-        loggedIn: !!(st && st.logged_in),
+        guestPane: guestVisible,
+        userPane: !$('lgPaneUser').hidden,
+        logHidden: $('lgLog').hidden,
+        days: getDays(),
+        closeSize: `${Math.round(closeBox.width)}x${Math.round(closeBox.height)}`,
+        calSize: `${cal.offsetWidth}x${cal.offsetHeight}`,
+        ctl,
+        loggedIn: isLoggedIn(),
         statusDbRows: st ? st.db_rows : 0,
-        statusDb: st ? st.db_path : '',
-        apiRows: api ? api.rows : null,
-        apiDb: api ? api.db_name : null,
         heroDate: $('heroDate').textContent,
         ringText: $('rings').innerText.replace(/\s+/g, ' ').slice(0, 60),
-        cardText: $('cards').innerText.replace(/\s+/g, ' ').slice(0, 60),
-        size: window.innerWidth + 'x' + window.innerHeight,
+        size: `${window.innerWidth}x${window.innerHeight}`,
       }));
     } catch (e) {
       logLine('自检异常：' + e);

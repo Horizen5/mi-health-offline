@@ -608,15 +608,26 @@ function renderSleep(nights) {
 }
 
 /* ------------------------------------------------------------ 渲染：运动 */
+/* 表格随主页面自然流式展开，默认只画最近 15 条，避免几百行把页面撑爆。 */
+const SPORT_PAGE = 15;
+let sportAll = [];
+let sportShown = SPORT_PAGE;
+
 function renderSport(items) {
+  sportAll = items || [];
+  sportShown = SPORT_PAGE;
+  $('tagSportN').textContent = `运动 ${sportAll.length} 次`;
+  paintSportRows();
+}
+
+function paintSportRows() {
   const tb = $('tSport').querySelector('tbody');
-  if (!items || !items.length) {
+  if (!sportAll.length) {
     tb.innerHTML = '<tr><td colspan="8" class="empty">该区间无运动记录</td></tr>';
-    $('tagSportN').textContent = '运动 0 次';
+    $('sportMore').hidden = true;
     return;
   }
-  $('tagSportN').textContent = `运动 ${items.length} 次`;
-  tb.innerHTML = items.map((s) => {
+  tb.innerHTML = sportAll.slice(0, sportShown).map((s) => {
     const dist = s.distance ? km(s.distance) : '—';
     return `<tr>
       <td class="num">${fmtRecTime(s.start_time || s._t)}</td>
@@ -629,6 +640,12 @@ function renderSport(items) {
       <td class="num">${s.train_effect ?? '—'}</td>
     </tr>`;
   }).join('');
+  const box = $('sportMore');
+  box.hidden = sportAll.length <= SPORT_PAGE;
+  if (!box.hidden) {
+    const rest = sportAll.length - sportShown;
+    box.innerHTML = `<button class="mini" type="button">${rest > 0 ? `展开更多（还有 ${rest} 条）` : '收起'}</button>`;
+  }
 }
 
 /* ==========================================================================
@@ -1253,6 +1270,10 @@ async function init() {
   };
   $('range').onchange = (e) => { STATE.hours = +e.target.value; loadAll(); };
   $('sportType').onchange = () => loadAll();
+  $('sportMore').onclick = () => {
+    sportShown = sportShown >= sportAll.length ? SPORT_PAGE : sportShown + SPORT_PAGE;
+    paintSportRows();
+  };
   $('btnTheme').onclick = () => {
     applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
     Chart.defaults.color = CSS('--mut');

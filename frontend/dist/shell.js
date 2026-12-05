@@ -668,7 +668,7 @@
 
   /* ------------------------------------------------------------ 设置中心 */
 
-  const SET_VERSION = '0.2.2';
+  const SET_VERSION = '0.2.3';
 
   function setMsg(text, kind) {
     const el = $('setMsg');

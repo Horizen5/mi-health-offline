@@ -16,9 +16,9 @@ Windows 桌面程序：主界面是完整的健康数据看板（步数/心率/�
 wails build -clean -ldflags="-s -w"
 ```
 
-产物：`build/bin/小米运动健康离线版_v0.2.2.exe`（单文件，约 20.8 MB，含中文字体与 SQLite 驱动与官方图标）。
+产物：`build/bin/小米运动健康离线版_<版本号>.exe`（单文件，约 20 MB，含中文字体、SQLite 驱动与图标）。
 
-## 界面规范（v0.2.2）
+## 界面规范
 
 - **弹窗两种形态**：未登录只有二维码卡片（圆角 + 柔和阴影）、状态胶囊「请使用小米运动健康 App 扫码」、
   次要的「刷新二维码」；已登录换成账号卡 + 分段式同步范围 + 居中橙色「立即同步」。
@@ -29,9 +29,14 @@ wails build -clean -ldflags="-s -w"
   与日历按钮的官方线性图标同视觉重量；日/夜两版位图只在对应主题下渲染。
 - 弹窗 logo 与品牌 logo 统一用 `assets/icons/mi_app_icon.png`（APK `res/bTA.webp` 512 缩放）。
 
-> 坑：`button.icon img { display:block }` 的特异性 (0,1,2) 会压过 `.i-n { display:none }` (0,1,0)，
-> 夜间版白色日历图标因此在浅色主题下也被画出，表现为「日历按钮右侧一块空白」。改图标显隐这类规则时，
-> 选择器要写成 `.calbtn img.i-n`（0,2,1）这种能压住父级 `button.icon` 的形式。
+## 核心功能
+
+**设置中心**（顶栏齿轮）：自定义数据库存放路径，迁移时校验数据完整性并在后续升级中沿用；
+整库备份、按日期与设备去重合并外部库；按自定义日期范围导出 CSV / Markdown / JSON。
+
+**指标详情下钻**：点击目标环或关键指标卡进入详情，日 / 周 / 月 / 年粒度切换。
+步数与热量的「日」视图展开为 00:00~24:00 的 30 分钟时段柱状图，
+附当日概览和融合数据源说明；历史日期没有时段切片时给出明确提示。
 
 ## 结构
 
@@ -40,9 +45,9 @@ main.go               Wails 配置（窗口、资源服务、/api 中间件、--
 app.go                绑定方法：登录、同步、状态、日志；数据层在构造期同步就绪
 selftest.go           --selftest 无窗口自检（二维码 + 11 个看板接口）
 serve.go              --serve 无窗口调试：内嵌前端 + /api 挂到本地端口，便于无头截图核验
-internal/mifit/       小米云端协议（纯标准库，RC4/签名/长轮询/数据清洗）
+internal/mifit/       云端账号与同步封装、凭据加密存储、数据清洗
 internal/dash/        看板数据层
-  store.go             只读 SQLite（modernc.org/sqlite）+ 元信息 + 日历索引
+  store.go             SQLite 连接与空库建表、元信息与行数缓存、日历日期索引
   queries.go           与 local_server.py 完全一致的 JSON 契约（11 个接口）
   api.go               /api 路由 + Wails AssetServer 中间件
   import.go            synced_data/*.json → health.db 的增量导入
@@ -68,19 +73,11 @@ Windows 标准缓存目录，exe 本身可以随便挪：
 
 没有任何库时用内存空库：看板照常渲染骨架，数值显示 `0` / `--`，图表空态。
 
-## 登录 / 同步
+## 账号与同步
 
-- 二维码：`GET account.xiaomi.com/longPolling/loginUrl?_qrsize=480&qs=?sid=miothealth&_json=true&callback=https://sts-hlth.io.mi.com/healthapp/sts`
-  （callback 必须是 `sts-hlth.io.mi.com`；用 `sts.api.io.mi.com` 会被判 `10025 Callback连接不合法`）
-- 长轮询：`lp` 地址返回 `userId` + `passToken` + `cUserId` 即确认
-- 换票：`GET /pass/serviceLogin?_json=true&sid=miothealth`（Cookie: userId / cUserId / passToken）
-  → 拿 `ssecurity` 与 STS location → 302 的 `Set-Cookie` 取 `serviceToken`
-- **所有 passport JSON 用 `json.Decoder.UseNumber()` 解析**：`userId` 是 10 位整数，
-  用 `float64` 再 `%v` 会变成 `1e+09` 这类科学计数法，写进 cookie 就是错的账号，换取时报
-  `code=70016 登录验证失败`。数字一律按原始字面量（`json.Number`）传递。
-- 数据：`POST https://hlth.io.mi.com/app/v1/data/get_fitness_data_by_time`
-  表单 `data` / `rc4_hash__` / `signature` / `_nonce`，全 RC4 加密，响应 base64(RC4) JSON
-- 运动记录：`POST /app/v1/data/get_sport_records_by_time`
+点顶栏账号胶囊，用小米运动健康 App 扫码，选择同步范围后由应用拉取并清洗数据。
+凭据加密后只存在本机配置目录，不随代码分发。协议实现集中在 `internal/mifit/`；
+这里不展开接口地址、请求参数与签名细节。
 
 ## 运行时产物（`%LocalAppData%\MiHealthOffline\`）
 
@@ -106,7 +103,7 @@ Windows 标准缓存目录，exe 本身可以随便挪：
 ## 测试
 
 ```
-go test ./internal/mifit   # RC4 / 签名 / 密文逐字节比对（RUN_LIVE=1 LIVE_UID=<id> 走联网用例）
+go test ./internal/mifit   # 凭据加解密与解析的逐字节比对（RUN_LIVE=1 LIVE_UID=<id> 走联网用例）
 go test ./internal/dash    # JSON 契约 + 导入链路
 ```
 

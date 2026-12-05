@@ -292,7 +292,11 @@ main { max-width: 1720px; margin: 0 auto; padding: 22px 32px 56px; }
 .sleeprow .meta { font-size: 12px; color: var(--mut); text-align: right; }
 
 /* ------------------------------------------------------- 表格 */
-.tblwrap { overflow: auto; margin: 0 -4px; overscroll-behavior: contain; }
+/* 运动明细不设内部滚动：高度随内容流式增长，滚轮交给主页面。
+   宽屏列多时只留横向滚动，不加 overscroll-behavior，避免吞掉纵向滚轮。 */
+.tblwrap { overflow-x: auto; margin: 0 -4px; }
+.sportmore { display: flex; justify-content: center; padding: 10px 0 2px; }
+.sportmore[hidden] { display: none; }
 table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
 th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--bd2); white-space: nowrap; }
 th {

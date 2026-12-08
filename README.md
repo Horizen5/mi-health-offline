@@ -3,6 +3,17 @@
 Windows 桌面程序：主界面是完整的健康数据看板（步数/心率/血氧/睡眠/压力/运动），
 账号胶囊在顶栏右侧，点开才出现扫码登录与同步弹窗。**打开即看板，不会用扫码页占屏**。
 
+## 📥 下载
+
+⬇ **[小米运动健康离线版 v0.2.5](https://github.com/Horizen5/mi-health-offline/releases/download/v0.2.5/MiHealthOffline_v0.2.5.exe)** · 20.88 MB · 支持 Windows 10 / 11
+
+![最新版本](https://img.shields.io/github/v/release/Horizen5/mi-health-offline?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=1d76db) ![下载量](https://img.shields.io/github/downloads/Horizen5/mi-health-offline/total?label=%E4%B8%8B%E8%BD%BD%E9%87%8F&color=4c1)
+
+> **v0.2.5 更新说明：** 修复扫码登录后状态同步与增量拉取闭环，支持启动自动验票增量同步、自定义数据目录迁盘、整库备份合并及多格式数据导出。
+
+单文件绿色版，无需安装：下载后双击即可运行，数据只保存在本机
+`%LocalAppData%\MiHealthOffline\`。全部版本见 [Releases](https://github.com/Horizen5/mi-health-offline/releases)。
+
 ## 环境
 
 - Go 1.23+（modernc.org/sqlite 需要 1.26 工具链时由 GOTOOLCHAIN 自动补）

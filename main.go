@@ -15,7 +15,7 @@ import (
 )
 
 // appVersion 与 wails.json 的 productVersion 保持一致
-const appVersion = "0.2.3"
+const appVersion = "0.2.4"
 
 //go:embed all:frontend/dist
 var assets embed.FS

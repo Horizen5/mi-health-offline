@@ -463,3 +463,37 @@ func (s *Session) Refresh() error {
 	s.mu.Unlock()
 	return nil
 }
+
+// ValidateTicket 静默校验当前票据是否还有效。
+//
+// 流程：先用最小窗口探一次云端；只有探到鉴权类错误才用本地 passToken 续期一次，
+// 续期后再探一次。三种结果要分清：
+//   - nil            票据有效（必要时已静默续期成功）
+//   - ErrAuthExpired 账号彻底失效，passToken 也换不出票据，只能重新扫码
+//   - 其它错误        网络 / 服务异常，调用方应保留本地登录态，不要标记过期
+func (s *Session) ValidateTicket() error {
+	end := time.Now().Unix()
+	start := end - 36*3600
+	_, err := s.FetchFitnessKey("steps", start, end, nil)
+	if err == nil {
+		return nil
+	}
+	if !IsAuthError(err) {
+		return err
+	}
+	// 票据类错误：先用本地 passToken 续一次
+	if rerr := s.Refresh(); rerr != nil {
+		if IsAuthError(rerr) {
+			return ErrAuthExpired
+		}
+		return rerr
+	}
+	_, err2 := s.FetchFitnessKey("steps", start, end, nil)
+	if err2 == nil {
+		return nil
+	}
+	if IsAuthError(err2) {
+		return ErrAuthExpired
+	}
+	return err2
+}

@@ -2,6 +2,7 @@ export namespace main {
 	
 	export class AppStatus {
 	    logged_in: boolean;
+	    expired: boolean;
 	    user_id: string;
 	    region: string;
 	    saved_at: string;
@@ -21,6 +22,7 @@ export namespace main {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.logged_in = source["logged_in"];
+	        this.expired = source["expired"];
 	        this.user_id = source["user_id"];
 	        this.region = source["region"];
 	        this.saved_at = source["saved_at"];
@@ -131,6 +133,8 @@ export namespace main {
 	    truncated: string[];
 	    started_at: string;
 	    last_sync: string;
+	    imported: boolean;
+	    new_records: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new SyncState(source);
@@ -148,6 +152,8 @@ export namespace main {
 	        this.truncated = source["truncated"];
 	        this.started_at = source["started_at"];
 	        this.last_sync = source["last_sync"];
+	        this.imported = source["imported"];
+	        this.new_records = source["new_records"];
 	    }
 	}
 	export class UserProfile {

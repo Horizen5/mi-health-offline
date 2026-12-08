@@ -79,6 +79,8 @@
   }
 
   const isLoggedIn = () => !!(st && st.logged_in);
+  // 账号已过期（小米 code=70016）：凭据还在，但不能再当「已登录」用
+  const isExpired = () => !!(st && st.expired);
 
   const DEFAULT_AVATAR = './assets/icons/avatar_default.png';
 
@@ -124,18 +126,24 @@
     const bar = $('acctBar');
     if (!bar || !st) return;
     const logged = isLoggedIn();
-    bar.classList.toggle('on', logged && !syncing);
+    const expired = isExpired();
+    bar.classList.toggle('on', logged && !syncing && !expired);
     bar.classList.toggle('sync', syncing);
-    bar.classList.toggle('guest', !logged);
+    bar.classList.toggle('guest', !logged || expired);
+    bar.classList.toggle('expired', expired);
 
     const title = $('acctTitle');
-    if (title) title.textContent = syncing ? `同步 ${syncPct}%` : nickName();
+    if (title) {
+      title.textContent = syncing ? `同步 ${syncPct}%` : (expired ? '已过期' : nickName());
+    }
     paintAvatar();
     bar.title = syncing
       ? `${nickName()} · 正在后台同步 ${syncPct}%`
-      : (logged
-        ? `${nickName()} · ID: ${st.user_id}${justSynced ? ' · 刚刚同步' : ''} · 版本 v${st.version}`
-        : '点击扫码登录小米运动健康');
+      : (expired
+        ? `${nickName()} · 登录已过期，请重新扫码`
+        : (logged
+          ? `${nickName()} · ID: ${st.user_id}${justSynced ? ' · 刚刚同步' : ''} · 版本 v${st.version}`
+          : '点击扫码登录小米运动健康'));
   }
 
   async function refreshStatus() {
@@ -158,13 +166,23 @@
   /* ------------------------------------------------------------ 形态切换 */
 
   function renderPanes() {
-    const logged = isLoggedIn();
+    const expired = isExpired();
+    const logged = isLoggedIn() && !expired;
     const guest = $('lgPaneGuest');
     const user = $('lgPaneUser');
     if (!guest || !user) return;
 
     guest.hidden = logged;
     user.hidden = !logged;
+
+    if (expired) {
+      // 过期态一律走扫码视图：留着失效票据的「立即同步」按钮只会白报错
+      $('lgSub').textContent = '登录已过期，请重新扫码';
+      $('lgHint').textContent = '扫码后即可继续同步最新数据';
+      stopPoll();
+      setState('小米账号登录已过期，请重新扫码', 'err');
+      return;
+    }
 
     $('lgSub').textContent = logged ? '已登录，可同步云端数据' : '扫码登录后即可同步';
     $('lgHint').textContent = logged
@@ -451,11 +469,19 @@
   }
 
   async function doSync() {
+    if (isExpired()) {
+      // 过期态不发无效请求：直接切回扫码视图
+      setState('小米账号登录已过期，请重新扫码', 'err');
+      logLine('账号已过期，「立即同步」改为重新扫码');
+      renderPanes();
+      genQR(true);
+      return;
+    }
     if (!isLoggedIn()) {
       setState('请先扫码登录', 'err');
       return;
     }
-    if (syncing) return;
+    if (syncing || busy) return;
     autoSynced = true;
     busy = true;
     await launchSync(getDays());
@@ -476,7 +502,7 @@
         setState(`正在后台同步 ${syncPct}%…`, 'ok');
         return;
       }
-      if (isLoggedIn()) {
+      if (isLoggedIn() && !isExpired()) {
         // 有同步记录就显示时间，没有就提示可以立刻拉一次
         if (!st.last_sync) setState('已登录，点击「立即同步」拉取云端数据', 'ok');
       } else {
@@ -492,6 +518,40 @@
     lockBodyScroll(false);
     stopPoll();
     if (syncing) renderBar();
+  }
+
+  /* ------------------------------------------------------------ 顶栏提示条 */
+
+  /* 顶栏下方的非阻塞提示条：账号过期、自动同步完成都用它。
+     8 秒没动就自动收起，期间点过按钮会重新计时；不阻挡看板浏览。 */
+  let toastTimer = 0;
+  function showToast(msg, actionText) {
+    const box = $('authToast');
+    if (!box) return;
+    const msgEl = $('authToastMsg');
+    const act = $('authToastAct');
+    if (msgEl) msgEl.textContent = msg || '';
+    if (act) {
+      act.hidden = !actionText;
+      act.textContent = actionText || '';
+    }
+    box.hidden = false;
+    requestAnimationFrame(() => box.classList.add('on'));
+    armToast();
+    logLine(msg);
+  }
+
+  function armToast() {
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, 8000);
+  }
+
+  function hideToast() {
+    const box = $('authToast');
+    if (!box || box.hidden) return;
+    clearTimeout(toastTimer);
+    box.classList.remove('on');
+    setTimeout(() => { if (!box.classList.contains('on')) box.hidden = true; }, 220);
   }
 
   /* ------------------------------------------------------------ 初始化 */
@@ -517,6 +577,19 @@
       if (b) setDays(b.dataset.v);
     });
 
+    // 顶栏提示条：关闭按钮收起；「重新扫码」直接开扫码弹窗
+    const toastBox = $('authToast');
+    if (toastBox) {
+      toastBox.addEventListener('mouseenter', armToast);
+      toastBox.addEventListener('click', armToast);
+    }
+    $('authToastClose').addEventListener('click', hideToast);
+    $('authToastAct').addEventListener('click', () => {
+      hideToast();
+      openModal();
+      genQR(true);
+    });
+
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !$('loginFold').hidden) closeModal();
     });
@@ -532,12 +605,35 @@
         syncPct = s.percent || syncPct;
         renderBar();
       });
+      // 同步结束：启动自动同步不是用户点起来的，没有轮询兜底，
+      // 只能靠这个事件把胶囊上的「同步中」收掉，否则会一直卡在 100%。
+      window.runtime.EventsOn('app:sync-done', (s) => {
+        if (!s) return;
+        syncing = false;
+        syncPct = 100;
+        stopSyncPoll();
+        renderBar();
+        refreshStatus();
+      });
       // 昵称/头像在线刷新完成后由后端推过来
       window.runtime.EventsOn('app:profile', (p) => {
         me = p && p.logged_in ? p : null;
         paintAvatar();
         renderBar();
         renderPanes();
+      });
+      // 账号已过期：状态点切橙红 + 顶栏下方弹非阻塞提示条
+      window.runtime.EventsOn('app:auth-expired', (e) => {
+        refreshStatus().then(() => { renderBar(); renderPanes(); });
+        showToast((e && e.message) || '小米账号登录已过期，无法拉取最新数据', '重新扫码');
+      });
+      // 启动自动同步：只有真的写进新记录才提示
+      window.runtime.EventsOn('app:auto-sync', (e) => {
+        if (!e || !e.updated) {
+          logLine('启动自动同步没有新数据，界面保持原样');
+          return;
+        }
+        showToast('已自动同步最新数据');
       });
     }
   }
@@ -546,6 +642,10 @@
     bind();
     await refreshStatus();
     await refreshProfile();   // 昵称 + 头像（后端已把本地缓存读好，首屏就有）
+    // 后端在窗口加载前就发过过期事件的话这里会漏掉，用状态补一次
+    if (isExpired()) {
+      showToast('小米账号登录已过期，无法拉取最新数据', '重新扫码');
+    }
     if (!G()) {
       setState('后端尚未就绪，登录与同步暂不可用', 'err');
       logLine('未检测到 Wails 绑定，登录/同步不可用');
@@ -668,7 +768,7 @@
 
   /* ------------------------------------------------------------ 设置中心 */
 
-  const SET_VERSION = '0.2.3';
+  const SET_VERSION = '0.2.4';
 
   function setMsg(text, kind) {
     const el = $('setMsg');

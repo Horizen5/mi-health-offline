@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>小米运动健康 · 数据看板 v0.2.3</title>
+<title>小米运动健康 · 数据看板 v0.2.4</title>
 <link rel="stylesheet" href="./app.css"/>
 <script src="./chart.umd.min.js"></script>
 <script src="./cselect.js"></script>
@@ -46,6 +46,13 @@
     </div>
   </div>
 </div></div>
+
+<!-- 顶栏下方的非阻塞提示条：账号过期之类的状态，不挡看板，也不打断浏览本地数据 -->
+<div class="atost" id="authToast" hidden role="status" aria-live="polite">
+  <span class="amsg" id="authToastMsg"></span>
+  <button class="abtn" id="authToastAct" type="button" hidden>重新扫码</button>
+  <button class="aclose" id="authToastClose" type="button" aria-label="关闭提示">×</button>
+</div>
 
 <!-- 历史数据日历（小米运动健康「历史数据」样式） -->
 <div class="calfold" id="calFold" hidden>
@@ -273,7 +280,7 @@
     <div class="setmsg" id="setMsg" hidden></div>
     <footer class="setfoot">
       <span>小米运动健康 · 离线数据看板</span>
-      <span class="verbadge" id="setVer">v0.2.3</span>
+      <span class="verbadge" id="setVer">v0.2.4</span>
     </footer>
   </div>
 </div>

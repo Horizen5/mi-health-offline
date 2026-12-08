@@ -96,6 +96,9 @@ type StoredConfig struct {
 	Nickname  string `json:"nickname,omitempty"`
 	AvatarURL string `json:"avatar_url,omitempty"`
 	AvatarAt  string `json:"avatar_saved_at,omitempty"`
+	// Expired 账号已过期（小米 code=70016）：需要重新扫码。
+	// 持久化下来，重启后状态点仍然是橙红色，不会又装成「已登录」。
+	Expired bool `json:"expired,omitempty"`
 }
 
 // Secret 是被加密保存的凭据内容。
@@ -137,6 +140,8 @@ func SaveConfig(s *Session, serviceToken string) error {
 		cfg.AvatarURL = old.AvatarURL
 		cfg.AvatarAt = old.AvatarAt
 	}
+	// 走到这里说明凭据是有效的，过期标记随之清除
+	cfg.Expired = false
 	buf, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
@@ -181,6 +186,30 @@ func SaveProfile(userID, nickname, avatarURL string) error {
 	if HasCachedAvatar() {
 		cfg.AvatarAt = time.Now().Format(time.RFC3339)
 	}
+	buf, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := ConfigPath()
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
+		return fmt.Errorf("写入配置文件失败: %w", err)
+	}
+	return os.Rename(tmp, path)
+}
+
+// SetExpired 只改「账号已过期」这一个标记，凭据密文原样保留。
+// 标记成过期后凭据仍然留着（用户可能只想暂时不重新扫码），
+// 但界面会切到扫码视图，不会再拿失效票据发请求。
+func SetExpired(v bool) error {
+	cfg, err := ReadStoredConfig()
+	if err != nil {
+		return err
+	}
+	if cfg.Expired == v {
+		return nil
+	}
+	cfg.Expired = v
 	buf, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err

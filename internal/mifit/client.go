@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -22,8 +23,43 @@ const (
 
 var (
 	ErrAuthRequired = errors.New("登录态已失效，需要重新扫码")
-	ErrRateLimited  = errors.New("请求过于频繁，已被小米云端限流")
+	// ErrAuthExpired 账号彻底失效：小米返回 code=70016。
+	// 与「票据过期但还能用 passToken 续期」不同，这种情况连续期都换不出
+	// 新票据，只能重新扫码。两者必须分开，否则一次断网就会被误判成过期。
+	ErrAuthExpired = errors.New("小米账号登录已过期（code=70016），需要重新扫码")
+	ErrRateLimited = errors.New("请求过于频繁，已被小米云端限流")
 )
+
+// IsAuthExpired 判断错误是否代表账号彻底失效（code=70016）。
+func IsAuthExpired(err error) bool { return errors.Is(err, ErrAuthExpired) }
+
+// IsAuthError 判断错误是否属于鉴权类（票据失效或账号过期）。
+func IsAuthError(err error) bool {
+	return errors.Is(err, ErrAuthRequired) || errors.Is(err, ErrAuthExpired)
+}
+
+// IsNetworkError 判断错误是否属于网络 / 超时类。
+// 这类错误只说明「连不上」，不能拿来判定账号过期：断一次网就把账号
+// 标记成过期，会让用户白白重扫一次码。
+func IsNetworkError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
+		return true
+	}
+	msg := err.Error()
+	for _, k := range []string{
+		"网络请求失败", "timeout", "i/o timeout", "connection refused",
+		"connection reset", "no such host", "TLS handshake", "EOF",
+	} {
+		if strings.Contains(msg, k) {
+			return true
+		}
+	}
+	return false
+}
 
 type apiError struct {
 	Code    int
@@ -216,6 +252,11 @@ func (s *Session) Post(apiPath string, payload any, onRetry func(string)) (json.
 		}
 		if env.Code != 0 {
 			switch env.Code {
+			case 70016:
+				// 账号彻底失效：passToken 也换不出新票据，只能重新扫码。
+				// 以前这里落到默认分支变成普通业务错误，界面于是显示「已登录」，
+				// 同步时才连续报同一个错 —— 这就是「假登录」状态。
+				return nil, ErrAuthExpired
 			case 401, 403, -6, -10001:
 				return nil, ErrAuthRequired
 			case 429, -20001:

@@ -159,11 +159,18 @@ func RunSync(s *Session, opts SyncOptions, logf func(level, format string, args 
 				}
 				return fr.Items, nil
 			}
+			if errors.Is(err, ErrAuthExpired) {
+				// 账号已彻底失效，续期也没用，直接往上抛让整次同步熔断
+				return nil, err
+			}
 			if errors.Is(err, ErrAuthRequired) && !refreshed {
 				logf("warn", "登录态过期，正在用本地 passToken 静默续期…")
 				refreshed = true
 				if rerr := s.Refresh(); rerr != nil {
 					logf("error", "登录态续期失败: %v", rerr)
+					if IsAuthError(rerr) {
+						return nil, ErrAuthExpired
+					}
 					return nil, rerr
 				}
 				logf("ok", "登录态续期成功")
@@ -176,7 +183,13 @@ func RunSync(s *Session, opts SyncOptions, logf func(level, format string, args 
 
 	gathered := map[string][]vmap{}
 	total := len(HealthSources)
+	// authFailed 一旦置位，后面的日汇总与运动记录请求全部跳过：
+	// 票据已经废了，再往下请求只会连续刷同一类错误。
+	authFailed := false
 	for i, src := range HealthSources {
+		if authFailed {
+			break
+		}
 		progress(5+52*i/total, "正在拉取"+src.Label+"…")
 		// steps / calories 汇总进同一个日表，日志里合并提示
 		items, err := fetch(src.Key, src.Label)
@@ -184,7 +197,8 @@ func RunSync(s *Session, opts SyncOptions, logf func(level, format string, args 
 			msg := fmt.Sprintf("%s 拉取失败：%v", src.Label, err)
 			logf("error", "%s", msg)
 			res.Errors = append(res.Errors, msg)
-			if errors.Is(err, ErrAuthRequired) {
+			if errors.Is(err, ErrAuthRequired) || errors.Is(err, ErrAuthExpired) {
+				authFailed = true
 				break
 			}
 			continue
@@ -199,38 +213,42 @@ func RunSync(s *Session, opts SyncOptions, logf func(level, format string, args 
 	}
 
 	// 官方日汇总：手机 + 手环已经由服务端合并好，是 daily_summary 的第一口径
-	progress(60, "正在拉取官方日汇总…")
 	var reportList []*DailyReport
-	reports, rerr := s.FetchDailyReports(win.StartTS, win.EndTS, nil)
-	if rerr != nil {
-		msg := fmt.Sprintf("官方日汇总拉取失败：%v", rerr)
-		logf("warn", "%s（日汇总将回退到原始切片聚合）", msg)
-		res.Errors = append(res.Errors, msg)
-	} else {
-		reportList = make([]*DailyReport, 0, len(reports))
-		for _, r := range reports {
-			reportList = append(reportList, r)
-		}
-		sort.Slice(reportList, func(i, j int) bool { return reportList[i].Date < reportList[j].Date })
-		res.Counts["daily_report"] = len(reportList)
-		logf("ok", "官方日汇总：%d 天（步数/热量/睡眠分期以官方口径为准）", len(reportList))
-		if _, err := writeDataset(rawDir, "daily_report.json", "raw_daily_report", reportList, len(reportList)); err != nil {
-			logf("warn", "写入 raw/daily_report.json 失败: %v", err)
+	if !authFailed {
+		progress(60, "正在拉取官方日汇总…")
+		reports, rerr := s.FetchDailyReports(win.StartTS, win.EndTS, nil)
+		if rerr != nil {
+			msg := fmt.Sprintf("官方日汇总拉取失败：%v", rerr)
+			logf("warn", "%s（日汇总将回退到原始切片聚合）", msg)
+			res.Errors = append(res.Errors, msg)
+		} else {
+			reportList = make([]*DailyReport, 0, len(reports))
+			for _, r := range reports {
+				reportList = append(reportList, r)
+			}
+			sort.Slice(reportList, func(i, j int) bool { return reportList[i].Date < reportList[j].Date })
+			res.Counts["daily_report"] = len(reportList)
+			logf("ok", "官方日汇总：%d 天（步数/热量/睡眠分期以官方口径为准）", len(reportList))
+			if _, err := writeDataset(rawDir, "daily_report.json", "raw_daily_report", reportList, len(reportList)); err != nil {
+				logf("warn", "写入 raw/daily_report.json 失败: %v", err)
+			}
 		}
 	}
 
 	// 运动记录
-	progress(66, "正在拉取运动记录…")
-	sports, err := s.FetchSportRecords(win.StartTS, win.EndTS, nil)
-	if err != nil {
-		msg := fmt.Sprintf("运动记录拉取失败：%v", err)
-		logf("error", "%s", msg)
-		res.Errors = append(res.Errors, msg)
-	} else {
-		gathered["sport_records"] = sports
-		logf("ok", "运动记录：%d 条", len(sports))
-		if _, err := writeDataset(rawDir, "sport_records.json", "raw_sport_records", sports, len(sports)); err != nil {
-			logf("warn", "写入 raw/sport_records.json 失败: %v", err)
+	if !authFailed {
+		progress(66, "正在拉取运动记录…")
+		sports, err := s.FetchSportRecords(win.StartTS, win.EndTS, nil)
+		if err != nil {
+			msg := fmt.Sprintf("运动记录拉取失败：%v", err)
+			logf("error", "%s", msg)
+			res.Errors = append(res.Errors, msg)
+		} else {
+			gathered["sport_records"] = sports
+			logf("ok", "运动记录：%d 条", len(sports))
+			if _, err := writeDataset(rawDir, "sport_records.json", "raw_sport_records", sports, len(sports)); err != nil {
+				logf("warn", "写入 raw/sport_records.json 失败: %v", err)
+			}
 		}
 	}
 

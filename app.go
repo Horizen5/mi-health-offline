@@ -25,9 +25,10 @@ type LogEntry struct {
 	Text  string `json:"text"`
 }
 
-// AppStatus 应用整体状态（左下角账号栏用）。
+// AppStatus 应用整体状态（顶栏账号胶囊用）。
 type AppStatus struct {
 	LoggedIn   bool   `json:"logged_in"`
+	Expired    bool   `json:"expired"`
 	UserID     string `json:"user_id"`
 	Region     string `json:"region"`
 	SavedAt    string `json:"saved_at"`
@@ -48,18 +49,20 @@ type QRInfo struct {
 	ExpiresIn int    `json:"expires_in"`
 }
 
-// SyncState 后台同步状态：弹窗关了以后，左下角账号栏靠它显示进度。
+// SyncState 后台同步状态：弹窗关了以后，顶栏胶囊靠它显示进度。
 type SyncState struct {
-	Running   bool     `json:"running"`
-	Percent   int      `json:"percent"`
-	Stage     string   `json:"stage"`
-	OK        bool     `json:"ok"`
-	Err       string   `json:"err"`
-	Days      int      `json:"days"`
-	Increment bool     `json:"increment"`
-	Truncated []string `json:"truncated"`
-	StartedAt string   `json:"started_at"`
-	LastSync  string   `json:"last_sync"`
+	Running    bool     `json:"running"`
+	Percent    int      `json:"percent"`
+	Stage      string   `json:"stage"`
+	OK         bool     `json:"ok"`
+	Err        string   `json:"err"`
+	Days       int      `json:"days"`
+	Increment  bool     `json:"increment"`
+	Truncated  []string `json:"truncated"`
+	StartedAt  string   `json:"started_at"`
+	LastSync   string   `json:"last_sync"`
+	Imported   bool     `json:"imported"`    // 本轮是否真的写入了新记录
+	NewRecords int64    `json:"new_records"` // 新写入的记录条数
 }
 
 // LoginState 扫码状态。
@@ -102,6 +105,13 @@ type App struct {
 	profile    UserProfile
 	logs       []LogEntry
 	migrated   pathx.Migrated
+	expired    bool // 账号已过期（小米 code=70016），需要重新扫码
+
+	// 启动自检只跑一次：延迟 1 秒在后台验票，必要时静默续期并增量同步一次。
+	autoOnce sync.Once
+
+	// 同步互斥锁：同一时刻只允许一个同步任务，重复触发直接忽略。
+	syncMu sync.Mutex
 
 	// 历史底座合并只跑一次，同步导入前要等它结束（否则会跟写入抢库锁）
 	histOnce sync.Once
@@ -177,8 +187,18 @@ func (a *App) startup(ctx context.Context) {
 	a.mu.Lock()
 	a.sess = sess
 	a.cfg = cfg
+	a.expired = cfg != nil && cfg.Expired
 	a.mu.Unlock()
 	a.log("ok", "已加载本地登录态（账号 %s，保存于 %s），无需重新扫码", cfg.UserID, cfg.SavedAt)
+
+	// 本地记录就是「已过期」：不必再联网验票，直接切扫码视图并提示
+	if a.expired {
+		a.log("warn", "本地登录态标记为已过期，需要重新扫码")
+		a.emitExpired("上次登录已过期，等待重新扫码")
+	} else {
+		// 延迟 1 秒在后台静默验票：先渲染本地数据，不阻塞首屏。
+		go a.startupAuthCheck()
+	}
 
 	// 先把本地缓存的昵称/头像顶上，界面秒出；再去云端刷一遍（失败就保持缓存）
 	a.applyCachedProfile(cfg)
@@ -187,6 +207,125 @@ func (a *App) startup(ctx context.Context) {
 	if ms, err := readManifest(); err == nil {
 		a.lastSync = ms.SyncedAt
 		a.log("info", "上次同步时间：%s", ms.SyncedAt)
+	}
+}
+
+// ------------------------------------------------------------ 账号过期状态
+
+// markExpired 把账号标记为「已过期」并持久化，随后通知前端把状态点切成橙红色。
+// 凭据本身保留（用户可能只是暂时不想重扫），但界面会切回扫码视图。
+func (a *App) markExpired(reason string) {
+	a.mu.Lock()
+	first := !a.expired
+	a.expired = true
+	a.mu.Unlock()
+
+	if err := mifit.SetExpired(true); err != nil {
+		a.log("warn", "写入账号过期状态失败：%v", err)
+	}
+	if first {
+		a.log("warn", "小米账号登录已过期（code=70016）：%s，需要重新扫码", reason)
+	}
+	a.emitExpired(reason)
+}
+
+// clearExpired 验票通过或重新登录后清掉过期标记。
+func (a *App) clearExpired() {
+	a.mu.Lock()
+	was := a.expired
+	a.expired = false
+	a.mu.Unlock()
+	if !was {
+		return
+	}
+	if err := mifit.SetExpired(false); err != nil {
+		a.log("warn", "清除账号过期状态失败：%v", err)
+	}
+	a.log("ok", "账号状态已恢复正常")
+}
+
+// emitExpired 向前端广播「账号已过期」，由它弹出非阻塞提示条。
+func (a *App) emitExpired(reason string) {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "app:auth-expired", map[string]any{
+			"reason":  reason,
+			"message": "小米账号登录已过期，无法拉取最新数据",
+		})
+	}
+}
+
+// startupAuthCheck 启动后的静默自检：延迟 1 秒再跑，保证首屏先渲染出来。
+// 整个进程只执行一次。
+func (a *App) startupAuthCheck() {
+	time.Sleep(time.Second)
+	a.autoOnce.Do(a.runStartupAuthCheck)
+}
+
+// runStartupAuthCheck 验票 → 必要时静默续期 → 自动增量同步一次。
+//
+// 三种结局必须分清：
+//   - 没有本地账号配置：保持未登录，不打扰用户
+//   - 票据有效：后台跑一次增量同步，有新数据才提示并刷新
+//   - code=70016：标记过期并提示重新扫码
+//   - 网络异常：保留本地登录态，只在日志里记一笔离线
+func (a *App) runStartupAuthCheck() {
+	a.mu.Lock()
+	sess := a.sess
+	expired := a.expired
+	a.mu.Unlock()
+
+	if sess == nil {
+		a.log("info", "启动自检：本地没有账号配置，保持未登录状态")
+		return
+	}
+	if expired {
+		a.log("warn", "启动自检：本地账号已标记为过期，等待重新扫码")
+		a.emitExpired("本地记录显示上次登录已过期")
+		return
+	}
+
+	a.log("info", "启动自检：正在静默校验登录票据…")
+	err := sess.ValidateTicket()
+	switch {
+	case err == nil:
+		a.clearExpired()
+		a.log("ok", "启动自检：登录票据有效")
+		go a.autoIncrementalSync()
+	case mifit.IsAuthExpired(err):
+		a.markExpired("启动验票返回 70016")
+	default:
+		// 断网 / 超时 / 服务异常：一律不动本地登录态
+		a.log("warn", "启动自检：无法连接小米云端（%v），保留本地登录态，可稍后手动同步", err)
+	}
+}
+
+// autoIncrementalSync 后台增量同步一次：从本地水位线回退 24h 拉到当前时刻。
+// 只有真的写入了新记录才通知前端弹提示并刷新，0 新数据就静默收尾。
+func (a *App) autoIncrementalSync() {
+	a.log("info", "启动自检通过，开始后台增量同步一次…")
+	res, err := a.SyncHealthData(0)
+	if err != nil {
+		a.log("warn", "启动自动同步失败：%v", err)
+		return
+	}
+	if res.StartedAt == "" {
+		// 已经有同步在跑（被互斥锁挡下），不重复触发
+		a.log("info", "已有同步任务在运行，跳过本次启动自动同步")
+		return
+	}
+	st := a.SyncState()
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "app:auto-sync", map[string]any{
+			"updated":   st.Imported,
+			"records":   st.NewRecords,
+			"files":     len(res.Files),
+			"last_sync": st.LastSync,
+		})
+	}
+	if st.Imported {
+		a.log("ok", "启动自动同步完成：新增 %d 条记录，看板已刷新", st.NewRecords)
+	} else {
+		a.log("info", "启动自动同步完成：没有新数据，界面保持原样")
 	}
 }
 
@@ -416,6 +555,7 @@ func (a *App) AppStatus() AppStatus {
 	syncing := a.syncing
 	last := a.lastSync
 	st := a.store
+	expired := a.expired
 	a.mu.Unlock()
 
 	out := AppStatus{
@@ -425,6 +565,7 @@ func (a *App) AppStatus() AppStatus {
 		Syncing:    syncing,
 		LastSync:   last,
 		Version:    appVersion,
+		Expired:    expired,
 	}
 	if sess != nil {
 		out.LoggedIn = true
@@ -709,7 +850,9 @@ func (a *App) finishLogin(qr *mifit.QRLoginSession) error {
 	a.mu.Lock()
 	a.sess = sess
 	a.cfg = &mifit.StoredConfig{Version: 1, UserID: sess.UserID, Region: sess.Region, SavedAt: time.Now().Format(time.RFC3339)}
+	a.expired = false
 	a.mu.Unlock()
+	a.clearExpired()
 
 	qr.Stop()
 	a.mu.Lock()
@@ -731,17 +874,29 @@ func (a *App) finishLogin(qr *mifit.QRLoginSession) error {
 
 // SyncHealthData 拉取最近 days 天的健康数据（阻塞版，供 /api/sync 与自检使用）。
 func (a *App) SyncHealthData(days int) (mifit.SyncResult, error) {
+	// 全局互斥：同一时刻只跑一个同步任务，重复触发直接忽略，不排队也不报错。
+	if !a.syncMu.TryLock() {
+		a.log("info", "同步正在进行中，已忽略这次重复触发")
+		return mifit.SyncResult{}, nil
+	}
+	defer a.syncMu.Unlock()
+
 	a.mu.Lock()
 	if a.syncing {
 		a.mu.Unlock()
 		return mifit.SyncResult{}, fmt.Errorf("同步正在进行中")
 	}
 	sess := a.sess
+	expired := a.expired
+	a.mu.Unlock()
+	if expired {
+		return mifit.SyncResult{}, fmt.Errorf("小米账号登录已过期，请重新扫码")
+	}
 	if sess == nil {
-		a.mu.Unlock()
 		a.log("error", "尚未登录，无法同步")
 		return mifit.SyncResult{}, fmt.Errorf("尚未登录，请先扫码登录")
 	}
+	a.mu.Lock()
 	a.syncing = true
 	a.state = SyncState{Running: true, Percent: 1, Stage: "正在启动同步…", Days: days,
 		StartedAt: time.Now().Format(time.RFC3339), LastSync: a.lastSync}
@@ -754,17 +909,34 @@ func (a *App) StartSyncAsync(days int) (SyncState, error) {
 	if days < 0 {
 		days = 0
 	}
+	// 前端连点、后台自检与手动同步可能撞在一起：后端互斥锁在这里兜底。
+	if !a.syncMu.TryLock() {
+		a.mu.Lock()
+		st := a.state
+		a.mu.Unlock()
+		a.log("info", "同步正在进行中，已忽略这次重复触发")
+		return st, nil
+	}
+
 	a.mu.Lock()
 	if a.syncing {
 		st := a.state
 		a.mu.Unlock()
+		a.syncMu.Unlock()
 		return st, nil
 	}
 	sess := a.sess
+	expired := a.expired
+	a.mu.Unlock()
+	if expired {
+		a.syncMu.Unlock()
+		return SyncState{}, fmt.Errorf("小米账号登录已过期，请重新扫码")
+	}
 	if sess == nil {
-		a.mu.Unlock()
+		a.syncMu.Unlock()
 		return SyncState{}, fmt.Errorf("尚未登录，请先扫码登录")
 	}
+	a.mu.Lock()
 	a.syncing = true
 	a.state = SyncState{Running: true, Percent: 1, Stage: "正在启动同步…", Days: days,
 		StartedAt: time.Now().Format(time.RFC3339), LastSync: a.lastSync}
@@ -772,6 +944,7 @@ func (a *App) StartSyncAsync(days int) (SyncState, error) {
 	a.mu.Unlock()
 
 	go func() {
+		defer a.syncMu.Unlock()
 		if _, err := a.runSync(sess, days); err != nil {
 			a.log("error", "同步失败：%v", err)
 		}
@@ -815,6 +988,30 @@ func (a *App) runSync(sess *mifit.Session, days int) (mifit.SyncResult, error) {
 		a.mu.Unlock()
 	}()
 
+	// 熔断：账号已过期就别发任何请求了。
+	a.mu.Lock()
+	expired := a.expired
+	a.mu.Unlock()
+	if expired {
+		return mifit.SyncResult{}, fmt.Errorf("小米账号登录已过期，请重新扫码")
+	}
+
+	// Fail-Fast：同步第一步先验票 + 续期。续期返回 70016 就地终止整次同步，
+	// 绝不能再往下请求步数、日汇总、运动记录，否则只会连续刷同一类错误。
+	if err := sess.ValidateTicket(); err != nil {
+		if mifit.IsAuthExpired(err) {
+			a.markExpired("同步前验票返回 70016")
+			return mifit.SyncResult{}, fmt.Errorf("小米账号登录已过期，请重新扫码")
+		}
+		if mifit.IsNetworkError(err) {
+			a.log("warn", "同步前验票没能连上小米云端（%v），继续尝试拉取", err)
+		} else {
+			a.log("warn", "同步前验票返回异常（%v），继续尝试拉取", err)
+		}
+	} else {
+		a.clearExpired()
+	}
+
 	// days <= 0 表示「增量同步」：本地最新时间戳减 24 小时重叠缓冲做起点。
 	// 手环可能延迟几小时才上传，重叠一天能盖住这段延迟，又不必重拉整个窗口。
 	opts := mifit.SyncOptions{Days: days}
@@ -847,29 +1044,39 @@ func (a *App) runSync(sess *mifit.Session, days int) (mifit.SyncResult, error) {
 		a.log("warn", "同步后更新登录态失败：%v", err)
 	}
 
-	// 把刚落盘的 JSON 汇总进看板库，界面会立刻刷出真实数据
-	a.progress(92, "正在写入看板数据库…")
-	a.waitHistory()
-	dbPath := mifit.DBPath()
-	imp, err := dash.ImportSynced(mifit.DataDir(), dbPath)
-	if err != nil {
-		a.log("warn", "导入看板数据库失败：%v", err)
+	// 只有真的产出了数据文件才入库 + 刷新界面。0 个新文件说明这一轮什么也没拉到，
+	// 再扫一遍旧切片既白费时间，还会让界面无意义地闪一下。
+	if len(res.Files) == 0 {
+		a.log("info", "本轮没有生成新的数据文件，跳过入库与界面刷新")
 	} else {
-		a.log("ok", "已导入看板库：官方日汇总 %d / 切片兜底 %d / 采样 %d / 睡眠 %d / 运动 %d",
-			imp.Report, imp.Daily, imp.Vital, imp.Sleep, imp.Workouts)
-		a.mu.Lock()
-		a.imported = imp
-		st := a.store
-		a.mu.Unlock()
-		if st != nil {
-			if err := st.Reload(dbPath); err != nil {
-				a.log("warn", "重新加载看板库失败：%v", err)
+		// 把刚落盘的 JSON 汇总进看板库，界面会立刻刷出真实数据
+		a.progress(92, "正在写入看板数据库…")
+		a.waitHistory()
+		dbPath := mifit.DBPath()
+		imp, err := dash.ImportSynced(mifit.DataDir(), dbPath)
+		if err != nil {
+			a.log("warn", "导入看板数据库失败：%v", err)
+		} else {
+			newRecords := int64(imp.Daily + imp.Vital + imp.Sleep + imp.Workouts)
+			a.log("ok", "已导入看板库：官方日汇总 %d / 切片兜底 %d / 采样 %d / 睡眠 %d / 运动 %d",
+				imp.Report, imp.Daily, imp.Vital, imp.Sleep, imp.Workouts)
+			a.mu.Lock()
+			a.imported = imp
+			a.state.Imported = newRecords > 0
+			a.state.NewRecords = newRecords
+			st := a.store
+			a.mu.Unlock()
+			if st != nil {
+				if err := st.Reload(dbPath); err != nil {
+					a.log("warn", "重新加载看板库失败：%v", err)
+				}
 			}
-		}
-		if a.ctx != nil {
-			runtime.EventsEmit(a.ctx, "app:data-updated", map[string]any{
-				"daily": imp.Daily, "vital": imp.Vital, "sleep": imp.Sleep, "workouts": imp.Workouts,
-			})
+			// 只有真的写进了新记录才广播刷新，避免界面无意义闪烁
+			if newRecords > 0 && a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "app:data-updated", map[string]any{
+					"daily": imp.Daily, "vital": imp.Vital, "sleep": imp.Sleep, "workouts": imp.Workouts,
+				})
+			}
 		}
 	}
 
@@ -899,6 +1106,7 @@ func (a *App) Logout() error {
 	a.sess = nil
 	a.cfg = nil
 	a.profile = UserProfile{}
+	a.expired = false
 	a.mu.Unlock()
 
 	if err := mifit.RemoveConfig(); err != nil {

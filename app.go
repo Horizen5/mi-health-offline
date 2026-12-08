@@ -220,7 +220,7 @@ func (a *App) markExpired(reason string) {
 	a.expired = true
 	a.mu.Unlock()
 
-	if err := mifit.SetExpired(true); err != nil {
+	if err := mifit.SetExpiredReason(true, reason); err != nil {
 		a.log("warn", "写入账号过期状态失败：%v", err)
 	}
 	if first {
@@ -238,7 +238,7 @@ func (a *App) clearExpired() {
 	if !was {
 		return
 	}
-	if err := mifit.SetExpired(false); err != nil {
+	if err := mifit.SetExpiredReason(false, ""); err != nil {
 		a.log("warn", "清除账号过期状态失败：%v", err)
 	}
 	a.log("ok", "账号状态已恢复正常")
@@ -290,7 +290,7 @@ func (a *App) runStartupAuthCheck() {
 	case err == nil:
 		a.clearExpired()
 		a.log("ok", "启动自检：登录票据有效")
-		go a.autoIncrementalSync()
+		go a.autoIncrementalSync("启动自检")
 	case mifit.IsAuthExpired(err):
 		a.markExpired("启动验票返回 70016")
 	default:
@@ -301,21 +301,26 @@ func (a *App) runStartupAuthCheck() {
 
 // autoIncrementalSync 后台增量同步一次：从本地水位线回退 24h 拉到当前时刻。
 // 只有真的写入了新记录才通知前端弹提示并刷新，0 新数据就静默收尾。
-func (a *App) autoIncrementalSync() {
-	a.log("info", "启动自检通过，开始后台增量同步一次…")
+// reason 只影响日志措辞与前端提示：启动自检与登录成功走的是同一条增量同步。
+func (a *App) autoIncrementalSync(reason string) {
+	if reason == "" {
+		reason = "启动自检"
+	}
+	a.log("info", "%s通过，开始后台增量同步一次…", reason)
 	res, err := a.SyncHealthData(0)
 	if err != nil {
-		a.log("warn", "启动自动同步失败：%v", err)
+		a.log("warn", "%s自动同步失败：%v", reason, err)
 		return
 	}
 	if res.StartedAt == "" {
 		// 已经有同步在跑（被互斥锁挡下），不重复触发
-		a.log("info", "已有同步任务在运行，跳过本次启动自动同步")
+		a.log("info", "已有同步任务在运行，跳过本次%s自动同步", reason)
 		return
 	}
 	st := a.SyncState()
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "app:auto-sync", map[string]any{
+			"reason":    reason,
 			"updated":   st.Imported,
 			"records":   st.NewRecords,
 			"files":     len(res.Files),
@@ -323,9 +328,9 @@ func (a *App) autoIncrementalSync() {
 		})
 	}
 	if st.Imported {
-		a.log("ok", "启动自动同步完成：新增 %d 条记录，看板已刷新", st.NewRecords)
+		a.log("ok", "%s自动同步完成：新增 %d 条记录，看板已刷新", reason, st.NewRecords)
 	} else {
-		a.log("info", "启动自动同步完成：没有新数据，界面保持原样")
+		a.log("info", "%s自动同步完成：没有新数据，界面保持原样", reason)
 	}
 }
 
@@ -766,7 +771,11 @@ func (a *App) GetLoginQRCode() (QRInfo, error) {
 func (a *App) CheckLoginStatus() (LoginState, error) {
 	a.mu.Lock()
 	qr := a.qr
-	already := a.sess != nil
+	// 只有「在线且未过期」的会话才允许直接返回已登录。
+	// 旧实现只看 sess != nil：本地留着一份已判死的凭证时，扫码确认后
+	// 这里会立刻短路成「已登录」，换票根本没跑，前端却以为登录成功 ——
+	// 于是胶囊一直挂橙色、弹窗不关、紧接着的同步又被后端挡下报红字。
+	already := a.sess != nil && !a.expired
 	a.mu.Unlock()
 
 	if already {
@@ -816,6 +825,10 @@ func (a *App) statusOfSession() LoginState {
 }
 
 // finishLogin 用扫码得到的 passToken 换取 serviceToken 并保存配置。
+//
+// 这里必须一次把三处状态源一起翻正：a.sess（内存会话）、mifit 客户端持有的
+// 凭据、以及 sync_config.json（expired / last_error）。任何一处留在旧值，
+// 界面就会出现「日志说登录成功、胶囊还是橙色」这种自相矛盾的画面。
 func (a *App) finishLogin(qr *mifit.QRLoginSession) error {
 	a.mu.Lock()
 	if a.exchanging {
@@ -832,44 +845,102 @@ func (a *App) finishLogin(qr *mifit.QRLoginSession) error {
 
 	uid, cuserID, token, ok := qr.Credentials()
 	if !ok {
-		return fmt.Errorf("扫码结果缺少必要凭据")
+		return fmt.Errorf("扫码结果缺少必要凭据（userId/passToken 为空），无法换票")
 	}
 	a.log("info", "手机端已确认（账号 %s），正在换取云端登录态…", uid)
 
 	sess, err := mifit.ExchangeCredentials(uid, cuserID, token, "cn")
 	if err != nil {
+		// 真实失败原因原样透出：错误文本里已经有失败阶段、HTTP 状态码、
+		// 小米返回的 code 与 desc。这里绝不再往上糊一句笼统的「登录已过期」。
 		a.log("error", "换取登录态失败：%v", err)
 		return err
 	}
-	if err := mifit.SaveConfig(sess, ""); err != nil {
-		a.log("warn", "登录态保存失败：%v", err)
-	} else {
-		a.log("ok", "登录态已保存到 %s", mifit.ConfigPath())
-	}
 
-	a.mu.Lock()
-	a.sess = sess
-	a.cfg = &mifit.StoredConfig{Version: 1, UserID: sess.UserID, Region: sess.Region, SavedAt: time.Now().Format(time.RFC3339)}
-	a.expired = false
-	a.mu.Unlock()
-	a.clearExpired()
+	cfg, perr := a.commitLogin(sess)
+	if perr != nil {
+		// 磁盘写失败不影响本次运行（内存态已经翻正），但要如实记下来
+		a.log("error", "登录态写入磁盘失败：%v", perr)
+	} else {
+		a.log("ok", "登录态已保存到 %s（过期标记已清除，账号 %s）", mifit.ConfigPath(), cfg.UserID)
+	}
 
 	qr.Stop()
 	a.mu.Lock()
 	a.qr = nil
 	a.mu.Unlock()
 
+	a.log("ok", "登录成功，账号 %s，登录态已恢复", sess.UserID)
+
 	// 登录成功后立刻拉昵称与头像，界面不用等下一轮启动
 	go a.refreshProfile(sess)
 
-	a.log("info", "正在校验云端连通性…")
-	probe, err := sess.FetchFitnessKey("steps", time.Now().AddDate(0, 0, -1).Unix(), time.Now().Unix(), nil)
-	if err != nil {
-		a.log("warn", "云端校验未通过：%v", err)
-	} else {
-		a.log("ok", "云端校验通过，最近一天步数记录 %d 条", len(probe))
+	// 通知前端：收掉过期红字与顶栏提示条、把胶囊切回正常、关掉扫码弹窗。
+	// 前端凭这个事件复位 autoSynced，之后才不会再拦掉登录后的自动同步。
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "app:auth-ok", map[string]any{
+			"user_id": sess.UserID,
+			"message": "登录成功，正在同步最新数据",
+		})
 	}
+
+	// 复用内存里刚拿到的 serviceToken 直接跑一次增量同步，
+	// 不再靠前端延时猜时机（前端只负责把进度画出来）。
+	go a.postLoginSync(sess)
+
+	// 连通性探针放到后台：它要发一次真实请求，留在 IPC 里会让
+	// CheckLoginStatus 迟迟不返回，前端轮询看起来像卡住。
+	go func() {
+		a.log("info", "正在校验云端连通性…")
+		probe, perr2 := sess.FetchFitnessKey("steps", time.Now().AddDate(0, 0, -1).Unix(), time.Now().Unix(), nil)
+		if perr2 != nil {
+			a.log("warn", "云端校验未通过：%v", perr2)
+			return
+		}
+		a.log("ok", "云端校验通过，最近一天步数记录 %d 条", len(probe))
+	}()
 	return nil
+}
+
+// commitLogin 在同一个临界区里把登录态翻正：内存会话、过期标记、
+// 配置缓存三样一次改完，紧接着写盘（凭据密文 + expired=false + 清空 last_error）。
+//
+// 写盘放在锁内是刻意的：这段时间里不可能有别的 goroutine 读到「内存说已登录、
+// 文件说已过期」的中间态。文件很小，写入是毫秒级，代价可以接受。
+func (a *App) commitLogin(sess *mifit.Session) (*mifit.StoredConfig, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	cfg, err := mifit.SaveConfigEx(sess, "")
+	a.sess = sess
+	a.expired = false
+	if cfg != nil {
+		a.cfg = cfg
+	} else {
+		// 落盘失败时也要让内存里的配置对得上，别留着旧的 expired/int 字段
+		a.cfg = &mifit.StoredConfig{
+			Version: 1,
+			UserID:  sess.UserID,
+			Region:  sess.Region,
+			SavedAt: time.Now().Format(time.RFC3339),
+		}
+	}
+	return cfg, err
+}
+
+// postLoginSync 登录成功后的自动增量同步。等半秒让前端先把弹窗收掉，
+// 免得「同步中 xx%」闪在一个正在关闭的窗口上。
+func (a *App) postLoginSync(sess *mifit.Session) {
+	time.Sleep(600 * time.Millisecond)
+	a.mu.Lock()
+	current := a.sess
+	expired := a.expired
+	a.mu.Unlock()
+	if current != sess || expired {
+		a.log("info", "登录态已被替换，跳过本次登录后同步")
+		return
+	}
+	a.autoIncrementalSync("登录成功")
 }
 
 // SyncHealthData 拉取最近 days 天的健康数据（阻塞版，供 /api/sync 与自检使用）。

@@ -333,6 +333,23 @@ func assertXiaomiURL(raw string) error {
 }
 
 // ExchangeCredentials 用 passToken 换取 ssecurity 与 serviceToken（登录态）。
+// AuthError 换票 / 验票失败。Msg 只写真实原因（失败阶段、HTTP 状态码、
+// 小米返回的 code 与 desc），不发散的「登录已过期，请重新扫码」这类空话；
+// 错误类别通过 Unwrap 暴露，errors.Is 仍能区分「可续期」与「彻底过期」。
+type AuthError struct {
+	Stage string // 失败阶段，如 "serviceLogin" / "STS"
+	Msg   string
+	Base  error
+}
+
+func (e *AuthError) Error() string { return e.Msg }
+func (e *AuthError) Unwrap() error { return e.Base }
+
+// authStage 构造带阶段的换票错误。
+func authStage(stage string, base error, format string, args ...any) error {
+	return &AuthError{Stage: stage, Msg: fmt.Sprintf(format, args...), Base: base}
+}
+
 func ExchangeCredentials(userID, cUserID, passToken, region string) (*Session, error) {
 	if userID == "" || passToken == "" {
 		return nil, ErrAuthRequired
@@ -359,7 +376,8 @@ func ExchangeCredentials(userID, cUserID, passToken, region string) (*Session, e
 
 	resp, err := noRedirect.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("登录态刷新失败: %w", err)
+		return nil, authStage("serviceLogin", ErrAuthRequired,
+			"换票失败[1/2 serviceLogin]：请求未发出（%v）", err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	mergeSetCookies(jar, resp)
@@ -367,10 +385,25 @@ func ExchangeCredentials(userID, cUserID, passToken, region string) (*Session, e
 
 	payload, err := parseLoginPayload(body)
 	if err != nil {
-		return nil, fmt.Errorf("登录态无效（%s）: %w", snippet(body), err)
+		return nil, authStage("serviceLogin", err,
+			"换票失败[1/2 serviceLogin]：HTTP %d，响应不是 JSON（%s）",
+			resp.StatusCode, snippet(body))
 	}
 	if code := parseIntLoose(payload["code"]); code != 0 {
-		return nil, fmt.Errorf("小米账号拒绝登录态（code=%d %s）: %w", code, nilString(payload["desc"]), ErrAuthRequired)
+		desc := nilString(payload["desc"])
+		if desc == "" {
+			desc = nilString(payload["description"])
+		}
+		if desc == "" {
+			desc = "小米未给出描述"
+		}
+		base := ErrAuthRequired
+		if code == 70016 {
+			base = ErrAuthExpired
+		}
+		return nil, authStage("serviceLogin", base,
+			"换票失败[1/2 serviceLogin]：HTTP %d，小米返回 code=%d（%s）",
+			resp.StatusCode, code, desc)
 	}
 	ssecurityStr := nilString(payload["ssecurity"])
 	location := nilString(payload["location"])
@@ -384,8 +417,15 @@ func ExchangeCredentials(userID, cUserID, passToken, region string) (*Session, e
 		jar["cUserId"] = v
 	}
 	newPass, newUser := jar["passToken"], jar["userId"]
-	if ssecurityStr == "" || location == "" {
-		return nil, ErrAuthRequired
+	if ssecurityStr == "" {
+		return nil, authStage("serviceLogin", ErrAuthRequired,
+			"换票失败[1/2 serviceLogin]：HTTP %d，code=0 但响应里没有 ssecurity",
+			resp.StatusCode)
+	}
+	if location == "" {
+		return nil, authStage("serviceLogin", ErrAuthRequired,
+			"换票失败[1/2 serviceLogin]：HTTP %d，code=0 但响应里没有 STS location",
+			resp.StatusCode)
 	}
 	ssecurity, err := base64.StdEncoding.DecodeString(ssecurityStr)
 	if err != nil {
@@ -398,24 +438,29 @@ func ExchangeCredentials(userID, cUserID, passToken, region string) (*Session, e
 	// 2) STS：换 serviceToken（302 响应头里的 Set-Cookie）
 	req2, err := http.NewRequest(http.MethodGet, location, nil)
 	if err != nil {
-		return nil, err
+		return nil, authStage("STS", err, "换票失败[2/2 STS]：STS 地址不合法")
 	}
 	req2.Header.Set("Cookie", cookieHeader(jar))
 	req2.Header.Set("User-Agent", userAgent)
 
 	resp2, err := noRedirect.Do(req2)
 	if err != nil {
-		return nil, fmt.Errorf("换取 serviceToken 失败: %w", err)
+		return nil, authStage("STS", ErrAuthRequired,
+			"换票失败[2/2 STS]：请求未发出（%v）", err)
 	}
 	io.Copy(io.Discard, resp2.Body)
 	mergeSetCookies(jar, resp2)
 	resp2.Body.Close()
 
-	sess := NewSession(newUser, jar["cUserId"], newPass, ssecurity, cookieHeader(jar), region)
-	if _, ok := jar["serviceToken"]; !ok {
-		// 没有 serviceToken 时仍返回会话，让后续接口给出真实结论（错误信息更准确）
-		return sess, nil
+	svcCookie := jar["serviceToken"]
+	if svcCookie == "" {
+		// serviceToken 拿不到，之后的业务接口必然 401/70016。这里必须报出真实
+		// 阶段与状态码，不能糊成一句「登录已过期，请重新扫码」。
+		return nil, authStage("STS", ErrAuthRequired,
+			"换票失败[2/2 STS]：HTTP %d，Set-Cookie 未下发 serviceToken",
+			resp2.StatusCode)
 	}
+	sess := NewSession(newUser, jar["cUserId"], newPass, ssecurity, cookieHeader(jar), region)
 	return sess, nil
 }
 

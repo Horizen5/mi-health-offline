@@ -264,6 +264,8 @@ html[data-theme="dark"] .loginbox {
   color: var(--fg2); background: var(--panel2);
   border-color: var(--ctl-bd);
 }
+/* 文字在「刷新二维码 / 刷新中…」之间切换，宽度写死才不会左右抖动 */
+#lgGen { min-width: 108px; }
 .lgbtn.ghost:hover:not(:disabled) {
   color: var(--fg); background: var(--ctl-hover); border-color: var(--ctl-bd);
 }
@@ -331,11 +333,19 @@ html[data-theme="dark"] .lgav img { filter: brightness(.84); }
 html[data-theme="dark"] .lgdays button.on { background: var(--panel2); }
 
 /* ------------------------------------------------------------ 状态提示（极简一行） */
+/* 恒定占位的一行：无文字时用 visibility 藏起来，高度照样占着。
+   旧写法用 [hidden]{display:none} 开关，文字一出现弹窗就长高 20 多像素，
+   居中的弹窗整体上移、二维码跟着跳。这里高度锁死，只在有字时可见。 */
 .lgmsg {
   margin-top: 14px;
-  font-size: 12px; line-height: 1.6;
+  min-height: 22px; line-height: 22px;
+  font-size: 12px;
   color: var(--mut); text-align: center;
+  visibility: hidden;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden;
 }
+.lgmsg.on { visibility: visible; }
 .lgmsg.ok { color: var(--ok); }
 .lgmsg.err { color: var(--bad); }
 

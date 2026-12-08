@@ -61,13 +61,17 @@
     if (open) box.scrollTop = box.scrollHeight;
   }
 
+  /* 状态行：高度恒定，只切换可见性。
+     旧实现用 hidden 开关 display，文字一出现/一消失整个弹窗就长高或缩回，
+     弹窗又半透明居中，于是二维码跟着上下跳。现在占位一直留着，
+     空白时用 visibility 藏起来 —— 布局完全不动。 */
   function setState(text, kind) {
     const el = $('lgState');
     if (!el) return;
     const t = (text || '').trim();
     el.textContent = t;
-    el.className = 'lgmsg' + (kind ? ' ' + kind : '');
-    el.hidden = t === '';
+    el.className = 'lgmsg' + (kind ? ' ' + kind : '') + (t ? ' on' : '');
+    el.title = t;             // 行数被压到两行时，完整文本仍可悬停查看
   }
 
   function fmtTime(iso) {
@@ -179,8 +183,11 @@
       // 过期态一律走扫码视图：留着失效票据的「立即同步」按钮只会白报错
       $('lgSub').textContent = '登录已过期，请重新扫码';
       $('lgHint').textContent = '扫码后即可继续同步最新数据';
-      stopPoll();
+      /* 这里不再 stopPoll()：刷新状态的动作随时可能触发 renderPanes，
+         一停就把正在等待扫码的轮询掐死了，手机确认后界面永远没反应。 */
       setState('小米账号登录已过期，请重新扫码', 'err');
+      // 弹窗开着才补二维码：关着窗时不必为一张看不见的图去请求云端
+      if (!$('loginFold').hidden) genQR(false);
       return;
     }
 
@@ -221,17 +228,10 @@
         const s = await app.CheckLoginStatus();
         if (!s) return;
         if (s.logged_in) {
-          stopPoll();
-          await refreshStatus();
-          await refreshProfile();     // 刚拿到新账号，昵称头像马上补上
-          renderPanes();
-          setState(`已登录：账号 ${s.user_id}`, 'ok');
-          logLine(`登录成功，账号 ${s.user_id}`);
-          // 登录成功立刻起后台同步（文案承诺了「扫码后自动同步」就要做到）
-          if (!autoSynced) {
-            autoSynced = true;
-            setTimeout(() => { if (isLoggedIn() && !syncing) launchSync(getDays()); }, 500);
-          }
+          /* 换票已在后端完成，票据与 expired 标记都已翻正。
+             这里只做界面收尾：不清红字的话，弹窗下方会一直挂着
+             「登录已过期，请重新扫码」，跟右上角的绿点自相矛盾。 */
+          await afterLogin(s.user_id, false);
           return;
         }
         if (s.status === 'expired') {
@@ -243,7 +243,10 @@
           $('lgQRph').textContent = '二维码已过期';
         } else if (s.status === 'failed') {
           stopPoll();
+          // 换票失败的真实原因（哪个阶段、HTTP 状态码、小米 code/desc）
+          // 原样打在状态行与日志里，不再糊成一句「登录已过期」
           setState(s.message || '扫码登录失败，请重试', 'err');
+          logLine('扫码登录失败：' + (s.message || '未知原因'));
         } else if (s.message && !s.logged_in) {
           // 扫码进行中的普通提示不占版面，交给状态胶囊表达
           logLine(s.message);
@@ -254,6 +257,27 @@
         logLine('查询扫码状态失败：' + e);
       }
     }, 1600);
+  }
+
+  /* 登录成功后的统一收尾。后端换票时已经把 a.sess / expired / 配置文件
+     三处状态一次性翻正，前端这里只负责把画面切回正常态：
+     收红字 → 胶囊转绿 → 收起提示条 → 关掉扫码弹窗。
+     同步由后端自己起（复用刚拿到的 serviceToken），前端不再重复发请求。 */
+  async function afterLogin(userId, fromEvent) {
+    autoSynced = false;         // 换号或下次过期重登还能再自动同步
+    qrAt = 0;                   // 这张二维码已经用过（已确认），下次必须重新申请
+    hideToast();
+    stopPoll();
+    clearCountdown();
+    await refreshStatus();      // 读到的是后端最新的内存态（expired 已为 false）
+    await refreshProfile();     // 昵称头像马上补上
+    renderBar();
+    renderPanes();
+    closeModal();
+    const name = userId || (st && st.user_id) || '';
+    setState(name ? `已登录：账号 ${name}` : '登录成功', 'ok');
+    logLine(`登录成功，账号 ${name || '-'}`);
+    if (fromEvent) showToast('登录成功，正在同步最新数据');
   }
 
   /**
@@ -277,8 +301,12 @@
     qrBusy = true;
     const seq = ++qrSeq;
     const btn = $('lgGen');
-    if (btn) btn.disabled = true;
-    setState('正在生成二维码…');
+    /* 刷新中只改按钮自己的文字和可用态。按钮宽高由 CSS 写死，
+       下方状态行是恒定高度，所以整个弹窗的几何完全不动。 */
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '刷新中…';
+    }
     try {
       const qr = await app.GetLoginQRCode();
       if (seq !== qrSeq) return;          // 已被更新的请求取代，丢弃
@@ -295,12 +323,16 @@
       qrAt = 0;
       setState('二维码生成失败，请点击刷新重试', 'err');
       logLine('获取二维码失败：' + e);
+      img.hidden = true;
       $('lgQRph').hidden = false;
       $('lgQRph').textContent = '生成失败，请重试';
     } finally {
       if (seq === qrSeq) {
         qrBusy = false;
-        if (btn) btn.disabled = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '刷新二维码';
+        }
       }
     }
   }
@@ -470,11 +502,12 @@
 
   async function doSync() {
     if (isExpired()) {
-      // 过期态不发无效请求：直接切回扫码视图
+      // 过期态不发无效请求：直接切回扫码视图（弹窗没开就先开出来）
       setState('小米账号登录已过期，请重新扫码', 'err');
       logLine('账号已过期，「立即同步」改为重新扫码');
       renderPanes();
-      genQR(true);
+      if ($('loginFold').hidden) openModal();
+      else genQR(true);
       return;
     }
     if (!isLoggedIn()) {
@@ -624,16 +657,27 @@
       });
       // 账号已过期：状态点切橙红 + 顶栏下方弹非阻塞提示条
       window.runtime.EventsOn('app:auth-expired', (e) => {
+        autoSynced = false;     // 过期后重新扫码成功，还要能再自动同步一次
         refreshStatus().then(() => { renderBar(); renderPanes(); });
         showToast((e && e.message) || '小米账号登录已过期，无法拉取最新数据', '重新扫码');
       });
-      // 启动自动同步：只有真的写进新记录才提示
+      /* 后端换票成功：胶囊转绿、红字与提示条收掉、扫码弹窗自动关闭。
+         这条事件是「扫码显示成功但界面还挂着过期」那个问题的正解 ——
+         前端只看事件，不再自己猜什么时候该刷新。 */
+      window.runtime.EventsOn('app:auth-ok', (e) => {
+        afterLogin((e && e.user_id) || '', true);
+      });
+      // 自动同步收尾：只有真的写进新记录才提示
       window.runtime.EventsOn('app:auto-sync', (e) => {
+        const who = (e && e.reason) || '启动';
         if (!e || !e.updated) {
-          logLine('启动自动同步没有新数据，界面保持原样');
+          logLine('自动同步没有新数据，界面保持原样');
+          if (who === '登录成功') showToast('登录成功，本地已是最新数据');
           return;
         }
-        showToast('已自动同步最新数据');
+        showToast(who === '登录成功'
+          ? `登录成功，已自动同步 ${e.records} 条新记录`
+          : '已自动同步最新数据');
       });
     }
   }
@@ -768,7 +812,7 @@
 
   /* ------------------------------------------------------------ 设置中心 */
 
-  const SET_VERSION = '0.2.4';
+  const SET_VERSION = '0.2.5';
 
   function setMsg(text, kind) {
     const el = $('setMsg');

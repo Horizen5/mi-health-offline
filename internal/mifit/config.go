@@ -99,6 +99,9 @@ type StoredConfig struct {
 	// Expired 账号已过期（小米 code=70016）：需要重新扫码。
 	// 持久化下来，重启后状态点仍然是橙红色，不会又装成「已登录」。
 	Expired bool `json:"expired,omitempty"`
+	// LastError 上一次判为过期时记下的真实失败原因（阶段 + 状态码 + code/desc）。
+	// 只用于排查，登录态一旦恢复正常就清空。
+	LastError string `json:"last_error,omitempty"`
 }
 
 // Secret 是被加密保存的凭据内容。
@@ -110,8 +113,17 @@ type Secret struct {
 	ServiceToken string `json:"service_token"`
 }
 
-// SaveConfig 把会话凭据加密写入 exe 同级目录的 sync_config.json。
+// SaveConfig 把会话凭据加密写入 sync_config.json，只关心成功与否。
 func SaveConfig(s *Session, serviceToken string) error {
+	_, err := SaveConfigEx(s, serviceToken)
+	return err
+}
+
+// SaveConfigEx 写入登录态，并把落盘后的完整配置返回给调用方。
+//
+// 一次写入同时完成三件事：凭据密文更新、expired 置 false、last_error 清空。
+// app.go 拿到返回值后直接替换内存里的 cfg 缓存，内存与磁盘不会是两份状态。
+func SaveConfigEx(s *Session, serviceToken string) (*StoredConfig, error) {
 	sec := Secret{
 		CUserID:      s.CUserID,
 		PassToken:    s.PassToken,
@@ -121,11 +133,11 @@ func SaveConfig(s *Session, serviceToken string) error {
 	}
 	plain, err := json.Marshal(sec)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	enc, err := encryptSecret(plain)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cfg := StoredConfig{
 		Version: configVersion,
@@ -140,18 +152,22 @@ func SaveConfig(s *Session, serviceToken string) error {
 		cfg.AvatarURL = old.AvatarURL
 		cfg.AvatarAt = old.AvatarAt
 	}
-	// 走到这里说明凭据是有效的，过期标记随之清除
+	// 走到这里说明凭据是有效的，过期标记与上次错误一并清掉
 	cfg.Expired = false
+	cfg.LastError = ""
 	buf, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	path := ConfigPath()
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
-		return fmt.Errorf("写入配置文件失败: %w", err)
+		return nil, fmt.Errorf("写入配置文件失败: %w", err)
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
 }
 
 // ReadStoredConfig 只读配置文件本身（不解密凭据）。
@@ -201,15 +217,23 @@ func SaveProfile(userID, nickname, avatarURL string) error {
 // SetExpired 只改「账号已过期」这一个标记，凭据密文原样保留。
 // 标记成过期后凭据仍然留着（用户可能只想暂时不重新扫码），
 // 但界面会切到扫码视图，不会再拿失效票据发请求。
-func SetExpired(v bool) error {
+func SetExpired(v bool) error { return SetExpiredReason(v, "") }
+
+// SetExpiredReason 与 SetExpired 相同，额外把判为过期的真实原因写进 last_error。
+// 恢复（v=false）时 last_error 一并清空，配置文件不会留着过期的旧错因。
+func SetExpiredReason(v bool, reason string) error {
 	cfg, err := ReadStoredConfig()
 	if err != nil {
 		return err
 	}
-	if cfg.Expired == v {
+	if !v {
+		reason = ""
+	}
+	if cfg.Expired == v && cfg.LastError == reason {
 		return nil
 	}
 	cfg.Expired = v
+	cfg.LastError = reason
 	buf, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err

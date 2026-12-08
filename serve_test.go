@@ -33,7 +33,7 @@ func TestServeIndex(t *testing.T) {
 		t.Logf("  含 runtime.js: %v, 含 IPC: %v, 含我们的标题: %v, 含 FrontendReady: %v, 含 Wails 默认页: %v",
 			strings.Contains(body, "/wails/runtime.js"),
 			strings.Contains(body, "/wails/ipc.js"),
-			strings.Contains(body, "小米运动健康"),
+			strings.Contains(body, "MiHealth Offline"),
 			strings.Contains(body, "FrontendReady"),
 			strings.Contains(body, "Wails"),
 		)

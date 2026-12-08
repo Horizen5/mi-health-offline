@@ -1,4 +1,3 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="52" height="52" viewBox="19 19 52 52">
-<path d="M71,45C71,43.7622 69.4116,43.2826 68.4764,44.0935C65.6695,46.5272 62.0067,48 58,48C49.1634,48 42,40.8366 42,32C42,27.9933 43.4728,24.3305 45.9065,21.5236C46.7174,20.5884 46.2378,19 45,19C30.6406,19 19,30.6406 19,45C19,59.3594 30.6406,71 45,71C59.3594,71 71,59.3594 71,45Z" fill="#FFD338"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M15.2 11.3A6.6 6.6 0 0 1 6.7 2.8a6.6 6.6 0 1 0 8.5 8.5z"/>
 </svg>

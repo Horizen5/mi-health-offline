@@ -14,7 +14,7 @@ import (
 // runServe 无窗口调试模式：把同一套内嵌前端 + /api 接口挂到本地端口，
 // 便于用无头浏览器截图核验界面，不创建任何窗口。
 //
-//	小米运动健康扫码同步.exe --serve 8899
+//	MiHealthOffline_v0.2.5.exe --serve 8899
 func runServe(arg string) {
 	port := 8899
 	if arg != "" {

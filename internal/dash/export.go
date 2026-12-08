@@ -529,7 +529,7 @@ func exportMarkdown(db *sql.DB, res ExportResult, outPath string) error {
 		Scan(&agg.deep, &agg.light, &agg.rem, &agg.awake, &agg.nights)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "# 小米运动健康数据报告\n\n")
+	fmt.Fprintf(&b, "# MiHealth Offline 数据报告\n\n")
 	fmt.Fprintf(&b, "- 统计区间：%s ~ %s（共 %d 天）\n", res.From, res.To, days)
 	fmt.Fprintf(&b, "- 生成时间：%s\n- 数据来源：本机健康数据库（离线，无云端请求）\n\n", time.Now().In(tz8).Format("2006-01-02 15:04"))
 

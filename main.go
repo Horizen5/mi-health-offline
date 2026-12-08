@@ -49,7 +49,7 @@ func main() {
 	app := NewApp()
 
 	err := wails.Run(&options.App{
-		Title:            "小米运动健康 · 数据看板 v" + appVersion,
+		Title:            "MiHealth Offline · 离线数据看板 v" + appVersion,
 		Width:            1320,
 		Height:           880,
 		MinWidth:         1040,

@@ -105,7 +105,7 @@ type App struct {
 	profile    UserProfile
 	logs       []LogEntry
 	migrated   pathx.Migrated
-	expired    bool // 账号已过期（小米 code=70016），需要重新扫码
+	expired    bool // 账号已过期（code=70016），需要重新扫码
 
 	// 启动自检只跑一次：延迟 1 秒在后台验票，必要时静默续期并增量同步一次。
 	autoOnce sync.Once
@@ -224,7 +224,7 @@ func (a *App) markExpired(reason string) {
 		a.log("warn", "写入账号过期状态失败：%v", err)
 	}
 	if first {
-		a.log("warn", "小米账号登录已过期（code=70016）：%s，需要重新扫码", reason)
+		a.log("warn", "账号登录已过期（code=70016）：%s，需要重新扫码", reason)
 	}
 	a.emitExpired(reason)
 }
@@ -249,7 +249,7 @@ func (a *App) emitExpired(reason string) {
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "app:auth-expired", map[string]any{
 			"reason":  reason,
-			"message": "小米账号登录已过期，无法拉取最新数据",
+			"message": "账号登录已过期，无法拉取最新数据",
 		})
 	}
 }
@@ -295,7 +295,7 @@ func (a *App) runStartupAuthCheck() {
 		a.markExpired("启动验票返回 70016")
 	default:
 		// 断网 / 超时 / 服务异常：一律不动本地登录态
-		a.log("warn", "启动自检：无法连接小米云端（%v），保留本地登录态，可稍后手动同步", err)
+		a.log("warn", "启动自检：无法连接云端（%v），保留本地登录态，可稍后手动同步", err)
 	}
 }
 
@@ -749,7 +749,7 @@ func (a *App) GetLoginQRCode() (QRInfo, error) {
 	}
 	a.mu.Unlock()
 
-	a.log("info", "正在向小米账号服务申请登录二维码…")
+	a.log("info", "正在向账号服务申请登录二维码…")
 	qr, err := mifit.StartQRLogin("cn")
 	if err != nil {
 		a.log("error", "获取二维码失败：%v", err)
@@ -758,7 +758,7 @@ func (a *App) GetLoginQRCode() (QRInfo, error) {
 	a.mu.Lock()
 	a.qr = qr
 	a.mu.Unlock()
-	a.log("ok", "二维码已生成，请用「小米运动健康」或「小米账号」App 扫码")
+	a.log("ok", "二维码已生成，请用官方运动健康 App 扫码")
 
 	return QRInfo{
 		Image:     qr.PNGDataURI(),
@@ -961,7 +961,7 @@ func (a *App) SyncHealthData(days int) (mifit.SyncResult, error) {
 	expired := a.expired
 	a.mu.Unlock()
 	if expired {
-		return mifit.SyncResult{}, fmt.Errorf("小米账号登录已过期，请重新扫码")
+		return mifit.SyncResult{}, fmt.Errorf("账号登录已过期，请重新扫码")
 	}
 	if sess == nil {
 		a.log("error", "尚未登录，无法同步")
@@ -1001,7 +1001,7 @@ func (a *App) StartSyncAsync(days int) (SyncState, error) {
 	a.mu.Unlock()
 	if expired {
 		a.syncMu.Unlock()
-		return SyncState{}, fmt.Errorf("小米账号登录已过期，请重新扫码")
+		return SyncState{}, fmt.Errorf("账号登录已过期，请重新扫码")
 	}
 	if sess == nil {
 		a.syncMu.Unlock()
@@ -1064,7 +1064,7 @@ func (a *App) runSync(sess *mifit.Session, days int) (mifit.SyncResult, error) {
 	expired := a.expired
 	a.mu.Unlock()
 	if expired {
-		return mifit.SyncResult{}, fmt.Errorf("小米账号登录已过期，请重新扫码")
+		return mifit.SyncResult{}, fmt.Errorf("账号登录已过期，请重新扫码")
 	}
 
 	// Fail-Fast：同步第一步先验票 + 续期。续期返回 70016 就地终止整次同步，
@@ -1072,10 +1072,10 @@ func (a *App) runSync(sess *mifit.Session, days int) (mifit.SyncResult, error) {
 	if err := sess.ValidateTicket(); err != nil {
 		if mifit.IsAuthExpired(err) {
 			a.markExpired("同步前验票返回 70016")
-			return mifit.SyncResult{}, fmt.Errorf("小米账号登录已过期，请重新扫码")
+			return mifit.SyncResult{}, fmt.Errorf("账号登录已过期，请重新扫码")
 		}
 		if mifit.IsNetworkError(err) {
-			a.log("warn", "同步前验票没能连上小米云端（%v），继续尝试拉取", err)
+			a.log("warn", "同步前验票没能连上云端（%v），继续尝试拉取", err)
 		} else {
 			a.log("warn", "同步前验票返回异常（%v），继续尝试拉取", err)
 		}

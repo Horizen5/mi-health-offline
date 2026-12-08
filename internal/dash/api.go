@@ -109,7 +109,7 @@ func (a *API) Handle(w http.ResponseWriter, r *http.Request) bool {
 		writeJSON(w, 200, map[string]any{
 			"ok": true, "section": section, "source": "mirror", "items": []any{},
 			"fetchedAt":   time.Now().UnixMilli(),
-			"emptyReason": "桌面版只读本机数据库，该模块属于小米云端功能，已整体下线。",
+			"emptyReason": "桌面版只读本机数据库，该模块属于云端功能，已整体下线。",
 		})
 
 	case path == "/api/sync/status":

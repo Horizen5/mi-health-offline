@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>小米运动健康 · 数据看板 v0.2.5</title>
+<title>MiHealth Offline · 离线数据看板 v0.2.5</title>
 <link rel="stylesheet" href="./app.css"/>
 <script src="./chart.umd.min.js"></script>
 <script src="./cselect.js"></script>
@@ -12,7 +12,7 @@
 <body>
 
 <div class="top"><div class="in">
-  <div class="brand"><img class="logo" src="./assets/icons/mi_app_icon.png" alt="小米运动健康" width="30" height="30"/><span>小米运动健康</span><span class="sub">数据看板</span></div>
+  <div class="brand"><img class="logo" src="./assets/icons/mi_app_icon.png" alt="MiHealth Offline" width="30" height="30"/><span>MiHealth Offline</span><span class="sub">离线数据看板</span></div>
   <span class="pill" id="pillSrc"><span class="dot" id="dotSrc"></span><span id="txtSrc">连接中…</span></span>
   <span class="pill" id="pillUpd"><span id="txtUpd">—</span></span>
   <span class="sp"></span>
@@ -54,7 +54,7 @@
   <button class="aclose" id="authToastClose" type="button" aria-label="关闭提示">×</button>
 </div>
 
-<!-- 历史数据日历（小米运动健康「历史数据」样式） -->
+<!-- 历史数据日历（历史数据选择器样式） -->
 <div class="calfold" id="calFold" hidden>
   <div class="calpanel" id="calPanel" role="dialog" aria-label="历史数据日历">
     <div class="calhead">
@@ -140,7 +140,7 @@
 
   <section class="sec"><h2>运动记录</h2>
     <div class="panel">
-      <h3><img src="./assets/icons/sport_common.webp" alt=""/>明细
+      <h3><img src="./assets/icons/sport_all.webp" alt=""/>明细
         <select id="sportType" class="csinline" aria-label="运动类型"><option value="">全部类型</option></select>
       </h3>
       <div class="tblwrap"><table id="tSport">
@@ -279,7 +279,7 @@
 
     <div class="setmsg" id="setMsg" hidden></div>
     <footer class="setfoot">
-      <span>小米运动健康 · 离线数据看板</span>
+      <span>MiHealth Offline · 离线数据看板</span>
       <span class="verbadge" id="setVer">v0.2.5</span>
     </footer>
   </div>
@@ -287,15 +287,15 @@
 
 <!-- 登录 · 同步（模态框，默认隐藏，绝不占据主屏幕） -->
 <div class="loginfol" id="loginFold" hidden>
-  <div class="loginbox" role="dialog" aria-modal="true" aria-label="登录并同步小米运动健康">
+  <div class="loginbox" role="dialog" aria-modal="true" aria-label="登录并同步 MiHealth Offline">
     <button class="lgx" id="lgClose" type="button" title="关闭" aria-label="关闭">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.1 4.1L11.9 11.9M11.9 4.1L4.1 11.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
     </button>
 
     <header class="lghead">
-      <img class="lglogo" src="./assets/icons/mi_app_icon.png" alt="小米运动健康"/>
+      <img class="lglogo" src="./assets/icons/mi_app_icon.png" alt="MiHealth Offline"/>
       <div class="lgtxt">
-        <b>小米运动健康</b>
+        <b>MiHealth Offline</b>
         <span id="lgSub">扫码登录后即可同步</span>
       </div>
     </header>
@@ -303,10 +303,10 @@
     <!-- 未登录：只有二维码 -->
     <section class="lgpane" id="lgPaneGuest">
       <div class="lgqrwrap">
-        <img id="lgQR" alt="小米账号登录二维码" hidden/>
+        <img id="lgQR" alt="登录二维码" hidden/>
         <div class="ph" id="lgQRph">正在生成二维码…</div>
       </div>
-      <span class="lgpill"><i aria-hidden="true"></i>请使用小米运动健康 App 扫码</span>
+      <span class="lgpill"><i aria-hidden="true"></i>请使用官方运动健康 App 扫码</span>
       <button class="lgbtn ghost" id="lgGen" type="button">刷新二维码</button>
     </section>
 
@@ -316,7 +316,7 @@
         <span class="lgav"><img id="lgAv" src="./assets/icons/avatar_default.png" alt=""/></span>
         <div class="lgacctxt">
           <b id="lgUid">—</b>
-          <span id="lgUsub">已连接小米运动健康云端</span>
+          <span id="lgUsub">已连接运动健康云端</span>
         </div>
         <i class="lgdot" aria-hidden="true"></i>
       </div>

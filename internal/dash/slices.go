@@ -306,23 +306,23 @@ func deviceRank(kind string) int {
 
 // deviceName 设备 ID → 可读名称。
 //
-// 不猜型号：sid 只是服务端的一串标识，硬写成「小米手环 9」这种具体型号
+// 不猜型号：sid 只是服务端的一串标识，硬写成某个具体手环型号
 // 在换了设备之后就是错的，只用能确定的层级来描述。
 func deviceName(sid string) (string, string) {
 	switch {
 	case sid == "" || sid == "default":
 		return "未知设备", "other"
 	case sid == "xiaomisports_app":
-		return "小米运动健康 App", "phone"
+		return "MiHealth Offline", "phone"
 	case strings.HasPrefix(sid, "hlth.gen_"):
 		return "手机 · 系统健康数据", "phone"
 	case strings.HasPrefix(sid, "blt."):
-		return "小米穿戴（蓝牙直连）", "band"
+		return "蓝牙穿戴设备", "band"
 	case allDigits(sid):
 		if len(sid) > 6 {
-			return "小米穿戴设备 " + sid[len(sid)-4:], "band"
+			return "穿戴设备 " + sid[len(sid)-4:], "band"
 		}
-		return "小米穿戴设备 " + sid, "band"
+		return "穿戴设备 " + sid, "band"
 	default:
 		if len(sid) > 18 {
 			return sid[:18] + "…", "other"

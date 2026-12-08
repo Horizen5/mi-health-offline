@@ -83,7 +83,7 @@
   }
 
   const isLoggedIn = () => !!(st && st.logged_in);
-  // 账号已过期（小米 code=70016）：凭据还在，但不能再当「已登录」用
+  // 账号已过期（服务端 code=70016）：凭据还在，但不能再当「已登录」用
   const isExpired = () => !!(st && st.expired);
 
   const DEFAULT_AVATAR = './assets/icons/avatar_default.png';
@@ -98,7 +98,7 @@
   function nickName() {
     if (!isLoggedIn()) return '未登录';
     if (me && me.nickname) return me.nickname;
-    return st.user_id ? `小米账号 ${st.user_id}` : '已登录';
+    return st.user_id ? `账号 ${st.user_id}` : '已登录';
   }
 
   async function refreshProfile() {
@@ -147,7 +147,7 @@
         ? `${nickName()} · 登录已过期，请重新扫码`
         : (logged
           ? `${nickName()} · ID: ${st.user_id}${justSynced ? ' · 刚刚同步' : ''} · 版本 v${st.version}`
-          : '点击扫码登录小米运动健康'));
+          : '点击扫码登录，同步云端数据'));
   }
 
   async function refreshStatus() {
@@ -185,7 +185,7 @@
       $('lgHint').textContent = '扫码后即可继续同步最新数据';
       /* 这里不再 stopPoll()：刷新状态的动作随时可能触发 renderPanes，
          一停就把正在等待扫码的轮询掐死了，手机确认后界面永远没反应。 */
-      setState('小米账号登录已过期，请重新扫码', 'err');
+      setState('账号登录已过期，请重新扫码', 'err');
       // 弹窗开着才补二维码：关着窗时不必为一张看不见的图去请求云端
       if (!$('loginFold').hidden) genQR(false);
       return;
@@ -243,7 +243,7 @@
           $('lgQRph').textContent = '二维码已过期';
         } else if (s.status === 'failed') {
           stopPoll();
-          // 换票失败的真实原因（哪个阶段、HTTP 状态码、小米 code/desc）
+          // 换票失败的真实原因（哪个阶段、HTTP 状态码、服务端 code/desc）
           // 原样打在状态行与日志里，不再糊成一句「登录已过期」
           setState(s.message || '扫码登录失败，请重试', 'err');
           logLine('扫码登录失败：' + (s.message || '未知原因'));
@@ -503,7 +503,7 @@
   async function doSync() {
     if (isExpired()) {
       // 过期态不发无效请求：直接切回扫码视图（弹窗没开就先开出来）
-      setState('小米账号登录已过期，请重新扫码', 'err');
+      setState('账号登录已过期，请重新扫码', 'err');
       logLine('账号已过期，「立即同步」改为重新扫码');
       renderPanes();
       if ($('loginFold').hidden) openModal();
@@ -659,7 +659,7 @@
       window.runtime.EventsOn('app:auth-expired', (e) => {
         autoSynced = false;     // 过期后重新扫码成功，还要能再自动同步一次
         refreshStatus().then(() => { renderBar(); renderPanes(); });
-        showToast((e && e.message) || '小米账号登录已过期，无法拉取最新数据', '重新扫码');
+        showToast((e && e.message) || '账号登录已过期，无法拉取最新数据', '重新扫码');
       });
       /* 后端换票成功：胶囊转绿、红字与提示条收掉、扫码弹窗自动关闭。
          这条事件是「扫码显示成功但界面还挂着过期」那个问题的正解 ——
@@ -688,7 +688,7 @@
     await refreshProfile();   // 昵称 + 头像（后端已把本地缓存读好，首屏就有）
     // 后端在窗口加载前就发过过期事件的话这里会漏掉，用状态补一次
     if (isExpired()) {
-      showToast('小米账号登录已过期，无法拉取最新数据', '重新扫码');
+      showToast('账号登录已过期，无法拉取最新数据', '重新扫码');
     }
     if (!G()) {
       setState('后端尚未就绪，登录与同步暂不可用', 'err');

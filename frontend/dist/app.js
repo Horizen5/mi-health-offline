@@ -1,5 +1,5 @@
 /* ==========================================================================
-   小米运动健康 · 离线数据看板  —  前端逻辑
+   MiHealth Offline · 离线数据看板  —  前端逻辑
    全部数据来自本地 local_server.py（只读 clean_health.db），无任何云端请求。
    ========================================================================== */
 
@@ -28,13 +28,9 @@ const SPORT = {
   basketball: ['篮球', 'p'], table_tennis: ['乒乓球', 'p'], tennis: ['网球', 'g'],
   yoga: ['瑜伽', 'p'], elliptical_trainer: ['椭圆机', 'w'], rowing: ['划船机', ''],
 };
-const SPORT_ICON = new Set([
-  'outdoor_running', 'pool_swimming', 'outdoor_riding', 'outdoor_walking', 'outdoor_hiking',
-  'football', 'badminton', 'frisbee', 'free_training', 'indoor_running', 'rope_skipping', 'walking',
-  'indoor_riding', 'strength_training', 'core_training', 'basketball', 'table_tennis', 'tennis', 'yoga',
-  'elliptical_trainer', 'rowing',
-]);
-const sportIcon = (k) => (SPORT_ICON.has(k) ? `sport_${k}.webp` : 'sport_common.webp');
+/* 运动类型图标统一用一枚自有波形标记：原先按类型一一对应的位图来自第三方 App，
+   已全部移除。行内的彩色徽章与类型名仍然区分不同运动。 */
+const sportIcon = () => 'sport_all.webp';
 const sportName = (k) => (SPORT[k] || [k, ''])[0];
 const sportBadge = (k) => (SPORT[k] || ['', ''])[1];
 
@@ -330,7 +326,7 @@ function renderBars(id, items, o = {}) {
   const vals = items.map((x) => x.steps || 0);
   const avg = Math.round(vals.reduce((a, c) => a + c, 0) / vals.length);
   const base = o.base || C.step;
-  /* 着色只看「这天有没有记录」：有步数一律小米绿，和左边那张步数图同色；
+  /* 着色只看「这天有没有记录」：有步数一律品牌绿，和左边那张步数图同色；
      步数为 0（未佩戴 / 无数据）才给浅灰占位。
      原来近 14 天按「高于 / 低于日均」分双色，2230 与 2350 两根柱几乎一样高
      却一灰一绿，看着像数据错了，日均线比染色更能说明达标与否。 */
@@ -649,7 +645,7 @@ function paintSportRows() {
 }
 
 /* ==========================================================================
-   历史数据日历（复刻小米运动健康「历史数据」选择器）
+   历史数据日历（复刻历史数据选择器）
    - 数据源：/api/calendar/dates → { "YYYY-MM-DD": {steps, sleep_min, has_workout} }
    - 有数据的日期：数字下方 4px 实心点；无数据：下方留空、数字变浅、不可点击
    - 选中日期：实心圆底反白
@@ -1715,7 +1711,7 @@ function detailCfg(d) {
   let type = 'line';
 
   if (isBar) {
-    /* 小米绿竖向圆角柱：时段分布与按天/按月聚合都用它。
+    /* 品牌绿竖向圆角柱：时段分布与按天/按月聚合都用它。
        data 显式写成 {x,y}，配合线性横轴才能让柱子落在正确的时刻上。 */
     type = 'bar';
     datasets.push({

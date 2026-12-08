@@ -26,7 +26,7 @@ var (
 	// ErrAuthExpired 账号彻底失效：小米返回 code=70016。
 	// 与「票据过期但还能用 passToken 续期」不同，这种情况连续期都换不出
 	// 新票据，只能重新扫码。两者必须分开，否则一次断网就会被误判成过期。
-	ErrAuthExpired = errors.New("小米账号登录已过期（code=70016），需要重新扫码")
+	ErrAuthExpired = errors.New("账号登录已过期（code=70016），需要重新扫码")
 	ErrRateLimited = errors.New("请求过于频繁，已被小米云端限流")
 )
 

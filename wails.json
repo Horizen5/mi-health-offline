@@ -1,20 +1,20 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
-  "name": "sync_app_go",
-  "outputfilename": "小米运动健康离线版_v0.2.5",
+  "name": "MiHealthOffline",
+  "outputfilename": "MiHealthOffline_v0.2.5",
   "frontend:install": "",
   "frontend:build": "",
   "frontend:dev:watcher": "",
   "frontend:dev:serverUrl": "",
   "author": {
-    "name": "local",
-    "email": "local@localhost"
+    "name": "Horizen5",
+    "email": ""
   },
   "info": {
-    "companyName": "local",
-    "productName": "小米运动健康离线版",
+    "companyName": "Horizen5",
+    "productName": "MiHealth Offline",
     "productVersion": "0.2.5",
-    "copyright": "",
-    "comments": "Mi Fitness dashboard + QR login + cloud sync (offline view)"
+    "copyright": "Copyright (c) 2026 Horizen5. MIT License.",
+    "comments": "MiHealth Offline - offline health dashboard for Windows (unofficial open-source tool)"
   }
 }

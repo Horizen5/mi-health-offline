@@ -110,7 +110,7 @@ func StartQRLogin(region string) (*QRLoginSession, error) {
 
 		resp, err := client.Do(req)
 		if err != nil {
-			lastErr = fmt.Errorf("请求小米登录服务失败: %w", err)
+			lastErr = fmt.Errorf("请求登录服务失败: %w", err)
 			continue
 		}
 		body, _ := io.ReadAll(resp.Body)
@@ -118,7 +118,7 @@ func StartQRLogin(region string) (*QRLoginSession, error) {
 
 		p, perr := parseLoginPayload(body)
 		if perr != nil {
-			lastErr = fmt.Errorf("小米登录响应异常: %w", perr)
+			lastErr = fmt.Errorf("登录服务响应异常: %w", perr)
 			continue
 		}
 		if nilString(p["qr"]) == "" || nilString(p["lp"]) == "" {
@@ -126,7 +126,7 @@ func StartQRLogin(region string) (*QRLoginSession, error) {
 			if desc == "" {
 				desc = nilString(p["description"])
 			}
-			lastErr = fmt.Errorf("小米未返回二维码（%s）", desc)
+			lastErr = fmt.Errorf("登录服务未返回二维码（%s）", desc)
 			continue
 		}
 		payload = p
@@ -134,7 +134,7 @@ func StartQRLogin(region string) (*QRLoginSession, error) {
 	}
 	if payload == nil {
 		if lastErr == nil {
-			lastErr = errors.New("小米未返回二维码")
+			lastErr = errors.New("登录服务未返回二维码")
 		}
 		return nil, lastErr
 	}
@@ -395,14 +395,14 @@ func ExchangeCredentials(userID, cUserID, passToken, region string) (*Session, e
 			desc = nilString(payload["description"])
 		}
 		if desc == "" {
-			desc = "小米未给出描述"
+			desc = "服务端未给出描述"
 		}
 		base := ErrAuthRequired
 		if code == 70016 {
 			base = ErrAuthExpired
 		}
 		return nil, authStage("serviceLogin", base,
-			"换票失败[1/2 serviceLogin]：HTTP %d，小米返回 code=%d（%s）",
+			"换票失败[1/2 serviceLogin]：HTTP %d，服务端返回 code=%d（%s）",
 			resp.StatusCode, code, desc)
 	}
 	ssecurityStr := nilString(payload["ssecurity"])

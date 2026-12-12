@@ -101,6 +101,7 @@ export namespace main {
 	    version: string;
 	    migrated_at: string;
 	    desktop: string;
+	    moved?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new SettingsInfo(source);
@@ -120,6 +121,7 @@ export namespace main {
 	        this.version = source["version"];
 	        this.migrated_at = source["migrated_at"];
 	        this.desktop = source["desktop"];
+	        this.moved = source["moved"];
 	    }
 	}
 	export class SyncState {

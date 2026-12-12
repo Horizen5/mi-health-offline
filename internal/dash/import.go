@@ -461,14 +461,27 @@ func ImportSynced(dataDir, dbPath string) (ImportResult, error) {
 			}
 			durS := r.DurationMin * 60
 			endMs := startMs + int64(durS)*1000
-			_, err := tx.Exec(`INSERT OR REPLACE INTO workout_records
-				(date, sport_key, category, start_ms, end_ms, duration_s, distance_m, calories,
-				 avg_hr, max_hr, steps, avg_pace, sid)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-				d, r.Type, "", startMs, endMs, durS, r.DistanceM, r.Calories,
-				r.AvgHR, r.MaxHR, r.Steps, r.AvgPace, "")
-			if err != nil {
-				return res, err
+			// 历史底座导出的运动记录带有真实设备 sid，而云端拉取的 workouts.json 含空 sid；
+			// 若同 (sport_key, start_ms) 已有带 sid 的记录，原地更新而不重复插入。
+			var existID int64
+			if tx.QueryRow(`SELECT id FROM workout_records WHERE sport_key=? AND start_ms=? LIMIT 1`,
+				r.Type, startMs).Scan(&existID) == nil && existID > 0 {
+				if _, err := tx.Exec(`UPDATE workout_records
+					SET date=?, end_ms=?, duration_s=?, distance_m=?, calories=?, avg_hr=?, max_hr=?, steps=?, avg_pace=?
+					WHERE id=?`,
+					d, endMs, durS, r.DistanceM, r.Calories, r.AvgHR, r.MaxHR, r.Steps, r.AvgPace, existID); err != nil {
+					return res, err
+				}
+			} else {
+				_, err := tx.Exec(`INSERT OR REPLACE INTO workout_records
+					(date, sport_key, category, start_ms, end_ms, duration_s, distance_m, calories,
+					 avg_hr, max_hr, steps, avg_pace, sid)
+					VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+					d, r.Type, "", startMs, endMs, durS, r.DistanceM, r.Calories,
+					r.AvgHR, r.MaxHR, r.Steps, r.AvgPace, "")
+				if err != nil {
+					return res, err
+				}
 			}
 			res.Workouts++
 		}

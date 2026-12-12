@@ -224,8 +224,11 @@ func Migrate(logf func(level, format string, args ...any)) Migrated {
 		return res
 	}
 
-	// 设置里已经指定了库路径的，说明用户改过目录，不再从旧位置往回搬
+	// 只跑一次：已迁移过则直接返回，避免每次启动重复扫桌面和覆盖检查
 	cur := LoadSettings()
+	if cur.Migrated {
+		return res
+	}
 	dirs := LegacyDirs()
 
 	// ------------------------------------------------ 登录态

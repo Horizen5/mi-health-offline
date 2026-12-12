@@ -9,12 +9,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // runServe 无窗口调试模式：把同一套内嵌前端 + /api 接口挂到本地端口，
 // 便于用无头浏览器截图核验界面，不创建任何窗口。
 //
-//	MiHealthOffline_v0.2.5.exe --serve 8899
+//	MiHealthOffline_v0.2.6.exe --serve 8899
 func runServe(arg string) {
 	port := 8899
 	if arg != "" {
@@ -59,7 +60,16 @@ func runServe(arg string) {
 		os.Exit(1)
 	}
 	fmt.Printf("SERVE %s\n", addr)
-	_ = http.Serve(ln, mux)
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		fmt.Println("HTTP 服务异常退出:", err)
+		os.Exit(1)
+	}
 }
 
 var _ = context.Background // keep context import for future hooks

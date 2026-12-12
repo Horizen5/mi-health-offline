@@ -122,11 +122,41 @@ func (s *Session) SetCookies(c string) {
 	s.mu.Unlock()
 }
 
+func (s *Session) snapshot() (userID, cuserID, passToken string, ssecurity []byte, cookies, region string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	userID = s.UserID
+	cuserID = s.CUserID
+	passToken = s.PassToken
+	if len(s.Ssecurity) > 0 {
+		ssecurity = append([]byte(nil), s.Ssecurity...)
+	}
+	cookies = s.cookies
+	region = s.Region
+	return
+}
+
+func validRegion(r string) bool {
+	if r == "" {
+		return false
+	}
+	for i := 0; i < len(r); i++ {
+		c := r[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Session) BaseURL() string {
-	if s.Region == "" || s.Region == "cn" {
+	s.mu.Lock()
+	region := strings.ToLower(strings.TrimSpace(s.Region))
+	s.mu.Unlock()
+	if region == "" || region == "cn" || !validRegion(region) {
 		return baseHostCN
 	}
-	return "https://" + s.Region + ".hlth.io.mi.com"
+	return "https://" + region + ".hlth.io.mi.com"
 }
 
 // buildForm 按小米的加密协议构造表单：data / rc4_hash__ / signature / _nonce。
@@ -184,10 +214,11 @@ func (s *Session) Post(apiPath string, payload any, onRetry func(string)) (json.
 
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
-		if s.Ssecurity == nil || len(s.Ssecurity) == 0 {
+		_, _, _, ssecurity, cookies, _ := s.snapshot()
+		if len(ssecurity) == 0 {
 			return nil, ErrAuthRequired
 		}
-		form, err := buildForm(apiPath, dataJSON, s.Ssecurity)
+		form, err := buildForm(apiPath, dataJSON, ssecurity)
 		if err != nil {
 			return nil, err
 		}
@@ -204,8 +235,8 @@ func (s *Session) Post(apiPath string, payload any, onRetry func(string)) (json.
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("User-Agent", userAgent)
 		req.Header.Set("Accept", "*/*")
-		if c := s.Cookies(); c != "" {
-			req.Header.Set("Cookie", c)
+		if cookies != "" {
+			req.Header.Set("Cookie", cookies)
 		}
 
 		resp, err := s.http.Do(req)
@@ -217,7 +248,7 @@ func (s *Session) Post(apiPath string, payload any, onRetry func(string)) (json.
 			time.Sleep(time.Duration(800*(attempt+1)) * time.Millisecond)
 			continue
 		}
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 		resp.Body.Close()
 
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -234,13 +265,14 @@ func (s *Session) Post(apiPath string, payload any, onRetry func(string)) (json.
 			continue
 		}
 
-		plain, err := decryptResponse(body, s.Ssecurity, nonce)
+		plain, err := decryptResponse(body, ssecurity, nonce)
 		if err != nil {
 			// 极少数情况云端直接回明文 JSON
 			if json.Valid(body) {
 				plain = body
 			} else {
 				lastErr = fmt.Errorf("响应解密失败: %w", err)
+				time.Sleep(time.Duration(800*(attempt+1)) * time.Millisecond)
 				continue
 			}
 		}
@@ -248,6 +280,7 @@ func (s *Session) Post(apiPath string, payload any, onRetry func(string)) (json.
 		var env apiEnvelope
 		if err := json.Unmarshal(plain, &env); err != nil {
 			lastErr = fmt.Errorf("响应解析失败: %s", snippet(plain))
+			time.Sleep(time.Duration(800*(attempt+1)) * time.Millisecond)
 			continue
 		}
 		if env.Code != 0 {

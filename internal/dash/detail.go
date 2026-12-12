@@ -281,6 +281,13 @@ func (s *Store) dailyMetricDetail(def metricDef, d, grain, compare string) map[s
 	}
 	db, release := s.lease()
 	defer release()
+	if db == nil {
+		return map[string]any{"ok": false, "err": "数据库已关闭"}
+	}
+	return s.dailyMetricDetailWithDB(db, def, d, grain, compare)
+}
+
+func (s *Store) dailyMetricDetailWithDB(db *sql.DB, def metricDef, d, grain, compare string) map[string]any {
 
 	col := def.Key
 	switch def.Key {
@@ -328,9 +335,15 @@ func (s *Store) dailyMetricDetail(def metricDef, d, grain, compare string) map[s
 		case "week":
 			return dayStartMs(weekStart(ds)), "wk"
 		case "month":
-			return dayStartMs(ds[:8] + "01"), "mo"
+			if len(ds) >= 8 {
+				return dayStartMs(ds[:8] + "01"), "mo"
+			}
+			return t, "mo"
 		case "year":
-			return dayStartMs(ds[:4] + "-01-01"), "yr"
+			if len(ds) >= 4 {
+				return dayStartMs(ds[:4] + "-01-01"), "yr"
+			}
+			return t, "yr"
 		default:
 			return t, "d"
 		}
@@ -383,10 +396,10 @@ func (s *Store) dailyMetricDetail(def metricDef, d, grain, compare string) map[s
 	}
 
 	if compare != "" {
-		out["compare"] = s.compareSeries(compare, d, grain, items, true)
+		out["compare"] = s.compareSeriesWithDB(db, compare, d, grain, items, true)
 	}
 	// 关联卡片：同一份日汇总里就能凑齐，不再额外查库
-	out["related"] = s.dailyRelated(def.Key, d)
+	out["related"] = dailyRelatedWithDB(db, def.Key, d)
 	return out
 }
 
@@ -403,6 +416,13 @@ func timeParseAdd(d string, days int) string {
 func (s *Store) vitalMetricDetail(def metricDef, d, grain, compare string) map[string]any {
 	db, release := s.lease()
 	defer release()
+	if db == nil {
+		return map[string]any{"ok": false, "err": "数据库已关闭"}
+	}
+	return s.vitalMetricDetailWithDB(db, def, d, grain, compare)
+}
+
+func (s *Store) vitalMetricDetailWithDB(db *sql.DB, def metricDef, d, grain, compare string) map[string]any {
 
 	var start, end, bucketMS int64
 	var byMonth bool
@@ -465,10 +485,10 @@ func (s *Store) vitalMetricDetail(def metricDef, d, grain, compare string) map[s
 	out["bucket_ms"] = bucketMS
 
 	if compare != "" {
-		out["compare"] = s.compareSeries(compare, d, grain, items, false)
+		out["compare"] = s.compareSeriesWithDB(db, compare, d, grain, items, false)
 	}
-	out["related"] = s.vitalRelated(def.Key, d, start, end)
-	out["abnormal"] = s.abnormalCount(def.Key, start, end)
+	out["related"] = vitalRelatedWithDB(db, def.Key, d, start, end)
+	out["abnormal"] = abnormalCountWithDB(db, def.Key, start, end)
 
 	// 原始明细：日/周/月粒度给最近 1200 条，年粒度太散不给
 	if grain != "year" {
@@ -573,10 +593,8 @@ func buildExtrema(def metricDef, items []map[string]any, grain string) []map[str
 	return out
 }
 
-// abnormalCount 阈值超限次数（血氧 <95、心率 >100 / <50、压力 ≥80）。
-func (s *Store) abnormalCount(metric string, start, end int64) map[string]any {
-	db, release := s.lease()
-	defer release()
+// abnormalCountWithDB 阈值超限次数（血氧 <95、心率 >100 / <50、压力 ≥80）。
+func abnormalCountWithDB(db *sql.DB, metric string, start, end int64) map[string]any {
 	q := ""
 	label := ""
 	limit := 0.0
@@ -615,6 +633,13 @@ func (s *Store) abnormalCount(metric string, start, end int64) map[string]any {
 func (s *Store) dailyRelated(metric, d string) []map[string]any {
 	db, release := s.lease()
 	defer release()
+	if db == nil {
+		return nil
+	}
+	return dailyRelatedWithDB(db, metric, d)
+}
+
+func dailyRelatedWithDB(db *sql.DB, metric, d string) []map[string]any {
 
 	var steps, restHR, avgHR, maxHR, minHR sql.NullInt64
 	var cal, act, dist, sleepMin, deep, score sql.NullFloat64
@@ -676,9 +701,7 @@ func (s *Store) dailyRelated(metric, d string) []map[string]any {
 	return nil
 }
 
-func (s *Store) vitalRelated(metric, d string, start, end int64) []map[string]any {
-	db, release := s.lease()
-	defer release()
+func vitalRelatedWithDB(db *sql.DB, metric, d string, start, end int64) []map[string]any {
 
 	q := `SELECT COALESCE(ROUND(AVG(value),1),0), COALESCE(MIN(value),0), COALESCE(MAX(value),0), COUNT(*)
 		FROM vital_samples WHERE metric_type=? AND ts_ms BETWEEN ? AND ?`
@@ -773,7 +796,7 @@ func minTxt(v sql.NullFloat64) any {
 //     直接拿来叠会在图上画出一条跨半年的线。
 //  2. 主图是高密度采样（心率/血氧/压力）时，对比指标只有按天的数据，
 //     得降到日粒度，否则按周/月 sum 出来是几万步的一条平线。
-func (s *Store) compareSeries(metric, d, grain string, mainItems []map[string]any, mainDaily bool) map[string]any {
+func (s *Store) compareSeriesWithDB(db *sql.DB, metric, d, grain string, mainItems []map[string]any, mainDaily bool) map[string]any {
 	def, ok := metricDefs[metric]
 	if !ok || metric == "sleep" {
 		return nil
@@ -788,9 +811,9 @@ func (s *Store) compareSeries(metric, d, grain string, mainItems []map[string]an
 	}
 	var inner map[string]any
 	if def.Daily {
-		inner = s.dailyMetricDetail(def, d, g, "")
+		inner = s.dailyMetricDetailWithDB(db, def, d, g, "")
 	} else {
-		inner = s.vitalMetricDetail(def, d, g, "")
+		inner = s.vitalMetricDetailWithDB(db, def, d, g, "")
 	}
 	delete(inner, "related")
 	delete(inner, "ref")
@@ -842,9 +865,12 @@ func clipToWindow(items, main []map[string]any) []map[string]any {
 func (s *Store) sleepDetail(d, grain, compare string) map[string]any {
 	db, release := s.lease()
 	defer release()
+	if db == nil {
+		return map[string]any{"ok": false, "err": "数据库已关闭"}
+	}
 
 	if grain == "day" {
-		night := s.SleepNight(d)
+		night := sleepNightWithDB(db, d)
 		items := []map[string]any{}
 		stages := []map[string]any{}
 		if night != nil {
@@ -882,9 +908,9 @@ func (s *Store) sleepDetail(d, grain, compare string) map[string]any {
 			}
 		}
 		if compare == "heart_rate" || compare == "spo2" {
-			out["compare"] = s.sleepOverlay(compare, d)
+			out["compare"] = sleepOverlayWithDB(db, compare, d)
 		}
-		out["related"] = s.sleepRelated(d, night)
+		out["related"] = sleepRelatedWithDB(db, d, night)
 		return out
 	}
 
@@ -916,7 +942,7 @@ func (s *Store) sleepDetail(d, grain, compare string) map[string]any {
 	items := []map[string]any{}
 	vals := []float64{}
 	for _, ds := range dates {
-		n := s.SleepNight(ds)
+		n := sleepNightWithDB(db, ds)
 		if n == nil {
 			continue
 		}
@@ -936,7 +962,7 @@ func (s *Store) sleepDetail(d, grain, compare string) map[string]any {
 		"grain": grain, "date": d, "daily": true,
 		"items": items, "stats": map[string]any{"count": len(items)},
 		"range": map[string]string{"from": d, "to": d},
-		"ref":   refCard("sleep"), "related": s.sleepRelated(d, nil),
+		"ref":   refCard("sleep"), "related": sleepRelatedWithDB(db, d, nil),
 	}
 	if len(dates) > 0 {
 		out["range"] = map[string]string{"from": dates[0], "to": dates[len(dates)-1]}
@@ -959,10 +985,8 @@ func (s *Store) sleepDetail(d, grain, compare string) map[string]any {
 	return out
 }
 
-// sleepOverlay 睡眠详情叠加夜间心率 / 血氧：窗口取当晚会话边界。
-func (s *Store) sleepOverlay(metric, d string) map[string]any {
-	db, release := s.lease()
-	defer release()
+// sleepOverlayWithDB 睡眠详情叠加夜间心率 / 血氧：窗口取当晚会话边界。
+func sleepOverlayWithDB(db *sql.DB, metric, d string) map[string]any {
 	var a, b int64
 	_ = db.QueryRow(`SELECT COALESCE(MIN(session_start_ms),0), COALESCE(MAX(session_end_ms),0)
 		FROM sleep_stages WHERE date=?`, d).Scan(&a, &b)
@@ -989,9 +1013,7 @@ func (s *Store) sleepOverlay(metric, d string) map[string]any {
 		"from_ms": a, "to_ms": b}
 }
 
-func (s *Store) sleepRelated(d string, night map[string]any) []map[string]any {
-	db, release := s.lease()
-	defer release()
+func sleepRelatedWithDB(db *sql.DB, d string, night map[string]any) []map[string]any {
 	var restHR, avgHR sql.NullInt64
 	_ = db.QueryRow(`SELECT rest_hr, avg_hr FROM daily_summary WHERE date=?`, d).Scan(&restHR, &avgHR)
 	nv := func(v sql.NullInt64) any {
@@ -1012,13 +1034,11 @@ func (s *Store) sleepRelated(d string, night map[string]any) []map[string]any {
 		{"label": "睡眠心率", "value": sh, "unit": "bpm", "metric": "heart_rate"},
 		{"label": "静息心率", "value": nv(restHR), "unit": "bpm", "metric": "rest_hr"},
 		{"label": "全天均值", "value": nv(avgHR), "unit": "bpm", "metric": "heart_rate"},
-		{"label": "步数", "value": s.stepsOf(d), "unit": "步", "metric": "steps"},
+		{"label": "步数", "value": stepsOfWithDB(db, d), "unit": "步", "metric": "steps"},
 	}
 }
 
-func (s *Store) stepsOf(d string) any {
-	db, release := s.lease()
-	defer release()
+func stepsOfWithDB(db *sql.DB, d string) any {
 	var v sql.NullInt64
 	_ = db.QueryRow(`SELECT steps FROM daily_summary WHERE date=?`, d).Scan(&v)
 	if !v.Valid {

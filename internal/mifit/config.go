@@ -11,10 +11,15 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"syncapp/internal/pathx"
 )
+
+var cfgMu sync.Mutex
 
 const (
 	configFileName = "sync_config.json"
@@ -48,7 +53,12 @@ func localKey() []byte {
 	return sum[:]
 }
 
+const dpapiPrefix = "dpapi:"
+
 func encryptSecret(plain []byte) (string, error) {
+	if protected, err := dpapiProtect(plain); err == nil {
+		return dpapiPrefix + base64.StdEncoding.EncodeToString(protected), nil
+	}
 	block, err := aes.NewCipher(localKey())
 	if err != nil {
 		return "", err
@@ -66,6 +76,13 @@ func encryptSecret(plain []byte) (string, error) {
 }
 
 func decryptSecret(encoded string) ([]byte, error) {
+	if strings.HasPrefix(encoded, dpapiPrefix) {
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(encoded, dpapiPrefix))
+		if err != nil {
+			return nil, err
+		}
+		return dpapiUnprotect(raw)
+	}
 	raw, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return nil, err
@@ -83,6 +100,39 @@ func decryptSecret(encoded string) ([]byte, error) {
 	}
 	nonce, cipherText := raw[:gcm.NonceSize()], raw[gcm.NonceSize():]
 	return gcm.Open(nil, nonce, cipherText, nil)
+}
+
+func writeConfigAtomic(path string, buf []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "sync_config_*.tmp")
+	if err != nil {
+		return fmt.Errorf("创建临时配置文件失败: %w", err)
+	}
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(buf); err != nil {
+		return fmt.Errorf("写入配置文件失败: %w", err)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // StoredConfig 是落盘的配置文件结构（凭据段为密文）。
@@ -124,11 +174,12 @@ func SaveConfig(s *Session, serviceToken string) error {
 // 一次写入同时完成三件事：凭据密文更新、expired 置 false、last_error 清空。
 // app.go 拿到返回值后直接替换内存里的 cfg 缓存，内存与磁盘不会是两份状态。
 func SaveConfigEx(s *Session, serviceToken string) (*StoredConfig, error) {
+	userID, cuserID, passToken, ssecurity, cookies, region := s.snapshot()
 	sec := Secret{
-		CUserID:      s.CUserID,
-		PassToken:    s.PassToken,
-		Ssecurity:    base64.StdEncoding.EncodeToString(s.Ssecurity),
-		Cookies:      s.Cookies(),
+		CUserID:      cuserID,
+		PassToken:    passToken,
+		Ssecurity:    base64.StdEncoding.EncodeToString(ssecurity),
+		Cookies:      cookies,
 		ServiceToken: serviceToken,
 	}
 	plain, err := json.Marshal(sec)
@@ -141,13 +192,15 @@ func SaveConfigEx(s *Session, serviceToken string) (*StoredConfig, error) {
 	}
 	cfg := StoredConfig{
 		Version: configVersion,
-		UserID:  s.UserID,
-		Region:  s.Region,
+		UserID:  userID,
+		Region:  region,
 		SavedAt: time.Now().Format(time.RFC3339),
 		Payload: enc,
 	}
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
 	// 昵称/头像不在凭据里，保存登录态时把已有的带过去，别被覆盖掉
-	if old, oerr := ReadStoredConfig(); oerr == nil && old.UserID == s.UserID {
+	if old, oerr := ReadStoredConfig(); oerr == nil && old.UserID == userID {
 		cfg.Nickname = old.Nickname
 		cfg.AvatarURL = old.AvatarURL
 		cfg.AvatarAt = old.AvatarAt
@@ -159,12 +212,7 @@ func SaveConfigEx(s *Session, serviceToken string) (*StoredConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := ConfigPath()
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
-		return nil, fmt.Errorf("写入配置文件失败: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := writeConfigAtomic(ConfigPath(), buf); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
@@ -185,6 +233,8 @@ func ReadStoredConfig() (*StoredConfig, error) {
 
 // SaveProfile 把昵称与头像地址并入配置文件，其余字段（含密文凭据）原样保留。
 func SaveProfile(userID, nickname, avatarURL string) error {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
 	cfg, err := ReadStoredConfig()
 	if err != nil {
 		// 还没登录过，没有配置文件可改；直接忽略，昵称仍然走内存
@@ -206,12 +256,7 @@ func SaveProfile(userID, nickname, avatarURL string) error {
 	if err != nil {
 		return err
 	}
-	path := ConfigPath()
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
-		return fmt.Errorf("写入配置文件失败: %w", err)
-	}
-	return os.Rename(tmp, path)
+	return writeConfigAtomic(ConfigPath(), buf)
 }
 
 // SetExpired 只改「账号已过期」这一个标记，凭据密文原样保留。
@@ -222,6 +267,8 @@ func SetExpired(v bool) error { return SetExpiredReason(v, "") }
 // SetExpiredReason 与 SetExpired 相同，额外把判为过期的真实原因写进 last_error。
 // 恢复（v=false）时 last_error 一并清空，配置文件不会留着过期的旧错因。
 func SetExpiredReason(v bool, reason string) error {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
 	cfg, err := ReadStoredConfig()
 	if err != nil {
 		return err
@@ -238,12 +285,7 @@ func SetExpiredReason(v bool, reason string) error {
 	if err != nil {
 		return err
 	}
-	path := ConfigPath()
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
-		return fmt.Errorf("写入配置文件失败: %w", err)
-	}
-	return os.Rename(tmp, path)
+	return writeConfigAtomic(ConfigPath(), buf)
 }
 
 // LoadConfig 读取配置并用其恢复会话。
@@ -275,6 +317,8 @@ func LoadConfig() (*Session, *StoredConfig, error) {
 
 // RemoveConfig 删除本地登录态。
 func RemoveConfig() error {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
 	err := os.Remove(ConfigPath())
 	if err != nil && os.IsNotExist(err) {
 		return nil

@@ -122,22 +122,25 @@ func ingestSlicesTx(tx *sql.Tx, dataDir string) (int64, error) {
 		return 0, err
 	}
 
-	insert := func(metric string, ts int64, sid string, v float64) error {
+	insert := func(metric string, ts int64, sid string, v float64) (bool, error) {
 		if v == 0 {
-			return nil // 0 步的切片占了绝大多数，不写库能省一大截体积
+			return false, nil // 0 步的切片占了绝大多数，不写库能省一大截体积
 		}
 		if ts <= 0 || v < 0 {
-			return nil
+			return false, nil
 		}
 		d := dateOfMs(msOf(ts))
 		if badDate(d) {
-			return nil
+			return false, nil
 		}
 		_, err := tx.Exec(`INSERT INTO step_slices (metric, ts_ms, date, sid, value)
 			VALUES (?,?,?,?,?)
 			ON CONFLICT(metric, ts_ms, sid) DO UPDATE SET value=excluded.value, date=excluded.date`,
 			metric, msOf(ts), d, sid, v)
-		return err
+		if err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 
 	var n int64
@@ -149,18 +152,26 @@ func ingestSlicesTx(tx *sql.Tx, dataDir string) (int64, error) {
 				sid = "default"
 			}
 			if v, ok := vals["steps"]; ok {
-				if err := insert("steps", r.Time, sid, v); err != nil {
+				wrote, err := insert("steps", r.Time, sid, v)
+				if err != nil {
 					return n, err
 				}
-				n++
+				if wrote {
+					n++
+				}
 			}
 			if v, ok := vals["distance"]; ok {
-				if err := insert("distance", r.Time, sid, v); err != nil {
+				wrote, err := insert("distance", r.Time, sid, v)
+				if err != nil {
 					return n, err
 				}
-				n++
+				if wrote {
+					n++
+				}
 			}
 		}
+	} else if !os.IsNotExist(err) {
+		return n, err
 	}
 	if recs, err := readSliceFile(dataDir, "calories.json"); err == nil {
 		for _, r := range recs {
@@ -172,11 +183,16 @@ func ingestSlicesTx(tx *sql.Tx, dataDir string) (int64, error) {
 			if sid == "" {
 				sid = "default"
 			}
-			if err := insert("calories", r.Time, sid, v); err != nil {
+			wrote, err := insert("calories", r.Time, sid, v)
+			if err != nil {
 				return n, err
 			}
-			n++
+			if wrote {
+				n++
+			}
 		}
+	} else if !os.IsNotExist(err) {
+		return n, err
 	}
 	return n, nil
 }

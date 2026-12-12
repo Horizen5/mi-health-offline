@@ -145,7 +145,7 @@ func Open(path string) (*Store, error) {
 	s := &Store{path: path, cc: &countCache{}}
 	if path == "" {
 		s.empty = true
-		db, err := sql.Open("sqlite", "file::memory:?cache=shared")
+		db, err := sql.Open("sqlite", ":memory:")
 		if err != nil {
 			return nil, err
 		}
@@ -156,7 +156,7 @@ func Open(path string) (*Store, error) {
 		}
 		s.db = db
 	} else {
-		dsn := "file:" + filepath.ToSlash(path) + "?mode=ro&_pragma=query_only(1)"
+		dsn := "file:" + filepath.ToSlash(path) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
 		db, err := sql.Open("sqlite", dsn)
 		if err != nil {
 			return nil, err

@@ -162,13 +162,13 @@ func probeTable(db *sql.DB, table string) (string, string) {
 
 	sel := "*"
 	if nickField != "" && iconField != "" && nickField != iconField {
-		sel = fmt.Sprintf("%q,%q", nickField, iconField)
+		sel = quoteIdent(nickField) + "," + quoteIdent(iconField)
 	} else if nickField != "" {
-		sel = fmt.Sprintf("%q", nickField)
+		sel = quoteIdent(nickField)
 	} else {
-		sel = fmt.Sprintf("%q", iconField)
+		sel = quoteIdent(iconField)
 	}
-	rows, err := db.Query(fmt.Sprintf(`SELECT %s FROM %q LIMIT 20`, sel, table))
+	rows, err := db.Query(fmt.Sprintf(`SELECT %s FROM %s LIMIT 20`, sel, quoteIdent(table)))
 	if err != nil {
 		return "", ""
 	}
@@ -204,8 +204,12 @@ func probeTable(db *sql.DB, table string) (string, string) {
 	return "", ""
 }
 
+func quoteIdent(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
 func columnNames(db *sql.DB, table string) ([]string, error) {
-	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info(%q)`, table))
+	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, quoteIdent(table)))
 	if err != nil {
 		return nil, err
 	}

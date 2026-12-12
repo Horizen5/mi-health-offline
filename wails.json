@@ -1,7 +1,7 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
   "name": "MiHealthOffline",
-  "outputfilename": "MiHealthOffline_v0.2.5",
+  "outputfilename": "MiHealthOffline_v0.2.6",
   "frontend:install": "",
   "frontend:build": "",
   "frontend:dev:watcher": "",
@@ -13,7 +13,7 @@
   "info": {
     "companyName": "Horizen5",
     "productName": "MiHealth Offline",
-    "productVersion": "0.2.5",
+    "productVersion": "0.2.6",
     "copyright": "Copyright (c) 2026 Horizen5. MIT License.",
     "comments": "MiHealth Offline - offline health dashboard for Windows (unofficial open-source tool)"
   }

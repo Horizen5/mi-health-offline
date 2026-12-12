@@ -5,6 +5,13 @@
 
 const $ = (id) => document.getElementById(id);
 const CSS = (k) => getComputedStyle(document.documentElement).getPropertyValue(k).trim();
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const isValidYMD = (s) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+};
 
 /* ------------------------------------------------------------ 常量 */
 const C = {
@@ -158,7 +165,7 @@ function shift(color, k) {
   return `rgb(${f(parseInt(n.slice(0, 2), 16))},${f(parseInt(n.slice(2, 4), 16))},${f(parseInt(n.slice(4, 6), 16))})`;
 }
 
-const STATE = { date: null, dates: [], hours: 168, year: null, defaultDate: null };
+const STATE = { date: null, dates: [], hours: 168, year: null, defaultDate: null, rows: 0 };
 
 /* 弹窗打开时锁住背景滚动：滚轮一滑背后的看板就跟着走，弹窗看着像在抖。
    锁计数存在 body.dataset 上，壳层（shell.js）用的是同一套约定，互不打架。 */
@@ -627,7 +634,7 @@ function paintSportRows() {
     const dist = s.distance ? km(s.distance) : '—';
     return `<tr>
       <td class="num">${fmtRecTime(s.start_time || s._t)}</td>
-      <td><span class="badge ${sportBadge(s._key)}"><img class="sico" src="./assets/icons/${sportIcon(s._key)}" alt=""/>${sportName(s._key)}</span></td>
+      <td><span class="badge ${esc(sportBadge(s._key))}"><img class="sico" src="./assets/icons/${sportIcon(s._key)}" alt=""/>${esc(sportName(s._key))}</span></td>
       <td class="num">${dur(s.duration)}</td>
       <td class="num">${dist}</td>
       <td class="num">${pace(s.avg_pace)}</td>
@@ -1160,7 +1167,7 @@ async function loadAll() {
     if (seq !== loadSeq) return;
     $('txtSrc').textContent = '后端未连接';
     $('dotSrc').className = 'dot err';
-    toast(`数据加载失败：${e.message}<br/>本地数据服务没有响应，稍等片刻再试`);
+    toast(`数据加载失败：${esc(e.message)}<br/>本地数据服务没有响应，稍等片刻再试`);
     return;
   }
   if (seq !== loadSeq) return;      // 期间又切了日期，丢弃这批
@@ -1193,8 +1200,8 @@ async function loadAll() {
 
   /* 库里有一部分日期只有睡眠或运动记录，点开就是大片空白，
      不解释一句容易被当成「又没反应」 */
-  if (!ov.vital_count && !ov.steps_today) {
-    toast(`<b>${date}</b> 只有睡眠 / 运动记录，没有步数与体征采样`);
+  if (STATE.rows > 0 && !ov.vital_count && !ov.steps_today) {
+    toast(`<b>${esc(date)}</b> 只有睡眠 / 运动记录，没有步数与体征采样`);
   }
 }
 
@@ -1229,14 +1236,15 @@ async function init() {
   STATE.dates = health.dates;
   STATE.date = health.default_date;
   STATE.defaultDate = health.default_date;
+  STATE.rows = health.rows || 0;
 
   /* 深链接：?date=2024-03-15 直接定位到某天 */
   const qd = new URLSearchParams(location.search).get('date');
-  if (qd && /^\d{4}-\d{2}-\d{2}$/.test(qd)) {
+  if (qd && isValidYMD(qd)) {
     STATE.date = qd;
     if (!STATE.dates.includes(qd)) STATE.dates = [qd, ...STATE.dates];
   }
-  $('date').innerHTML = STATE.dates.map((x) => `<option value="${x}"${x === STATE.date ? ' selected' : ''}>${x}</option>`).join('');
+  $('date').innerHTML = STATE.dates.map((x) => `<option value="${esc(x)}"${x === STATE.date ? ' selected' : ''}>${esc(x)}</option>`).join('');
 
   /* 原生 <select> 全部换成自定义圆角浮层（保留 value / change 语义） */
   const CS = window.CSelect;
@@ -1273,8 +1281,12 @@ async function init() {
   $('btnTheme').onclick = () => {
     applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
     Chart.defaults.color = CSS('--mut');
-    Object.keys(charts).forEach((id) => { charts[id].destroy(); delete charts[id]; });
+    Object.keys(charts).forEach((id) => {
+      try { charts[id].destroy(); } catch (e) { /* 忽略 */ }
+      delete charts[id];
+    });
     loadAll();
+    if (DETAIL.open && DETAIL.data) renderDetailChart(DETAIL.data);
   };
 
   /* 运动类型下拉 */
@@ -1319,12 +1331,13 @@ async function refreshAfterSync() {
   }
   STATE.dates = (h.dates || []).slice();
   STATE.defaultDate = h.default_date;
+  STATE.rows = h.rows || 0;
   $('txtSrc').textContent = `本地数据 · ${num(h.rows)} 条`;
   $('footRows').textContent = `最新采样 ${h.latest_vital_date} · 最新日汇总 ${h.latest_daily_date}`;
 
   const sel = $('date');
   const keep = STATE.date;
-  sel.innerHTML = STATE.dates.map((x) => `<option value="${x}"${x === keep ? ' selected' : ''}>${x}</option>`).join('');
+  sel.innerHTML = STATE.dates.map((x) => `<option value="${esc(x)}"${x === keep ? ' selected' : ''}>${esc(x)}</option>`).join('');
   if (window.CSelect) window.CSelect.refresh(sel);
 
   try { await initCalendar(); } catch (e) { /* 日历失败不影响主表 */ }
@@ -1427,12 +1440,12 @@ async function loadDetail() {
   try {
     d = await api('/api/metric?' + q);
   } catch (e) {
-    toast(`指标详情加载失败：${e.message}`);
+    toast(`指标详情加载失败：${esc(e.message)}`);
     return;
   }
   if (seq !== DETAIL.seq) return;
   if (!d || d.ok === false) {
-    toast(`该指标暂无数据${d && d.err ? '：' + d.err : ''}`);
+    toast(`该指标暂无数据${d && d.err ? '：' + esc(d.err) : ''}`);
     return;
   }
   DETAIL.data = d;
@@ -1520,8 +1533,8 @@ function renderExtrema(d) {
   if (!list.length) { box.innerHTML = ''; return; }
   box.innerHTML = list.map((x, i) => `
     <button class="dpill${x.kind === 'abn' ? ' abn' : ''}" type="button" data-i="${i}">
-      <span>${x.label}</span><b>${valTxt(x.value, x.unit)}</b>
-      ${x.text ? `<span class="t">${x.text}</span>` : ''}
+      <span>${esc(x.label)}</span><b>${esc(valTxt(x.value, x.unit))}</b>
+      ${x.text ? `<span class="t">${esc(x.text)}</span>` : ''}
     </button>`).join('');
   box.onclick = (e) => {
     const b = e.target.closest('.dpill');
@@ -1553,7 +1566,7 @@ function renderDayCards(d) {
   const unit = d.metric === 'calories' ? 'kcal' : '步';
   const pct = Math.max(0, Math.min(999, Math.round(ov.pct || 0)));
   const srcs = d.sources || [];
-  const chips = srcs.map((x) => `<span class="chip ${x.kind || 'other'}"><i></i>${x.name}</span>`).join('');
+  const chips = srcs.map((x) => `<span class="chip ${esc(x.kind || 'other')}"><i></i>${esc(x.name)}</span>`).join('');
 
   box.hidden = false;
   box.innerHTML = `
@@ -1585,9 +1598,9 @@ function renderRelated(d) {
   if (!rel.length) { box.innerHTML = ''; return; }
   box.innerHTML = rel.map((r) => {
     const link = r.metric ? ' link' : '';
-    return `<div class="r${link}"${r.metric ? ` data-metric="${r.metric}" tabindex="0" role="button"` : ''}>
-      <div class="k">${r.label}</div>
-      <div class="v num">${r.value}<span class="u">${r.unit || ''}</span></div>
+    return `<div class="r${link}"${r.metric ? ` data-metric="${esc(r.metric)}" tabindex="0" role="button"` : ''}>
+      <div class="k">${esc(r.label)}</div>
+      <div class="v num">${esc(r.value)}<span class="u">${esc(r.unit || '')}</span></div>
     </div>`;
   }).join('');
   box.onclick = (e) => {
@@ -1604,9 +1617,9 @@ function renderRef(d) {
   if (!r.title) { box.hidden = true; box.innerHTML = ''; box.parentElement.classList.add('one'); return; }
   box.hidden = false;
   box.parentElement.classList.remove('one');
-  box.innerHTML = `<h4>${r.title}</h4>
-    <div class="range">${(r.items || []).map((x) => `<div class="rr"><span>${x.label}</span><span>${x.range}</span></div>`).join('')}</div>
-    ${r.note ? `<p class="note">${r.note}</p>` : ''}`;
+  box.innerHTML = `<h4>${esc(r.title)}</h4>
+    <div class="range">${(r.items || []).map((x) => `<div class="rr"><span>${esc(x.label)}</span><span>${esc(x.range)}</span></div>`).join('')}</div>
+    ${r.note ? `<p class="note">${esc(r.note)}</p>` : ''}`;
 }
 
 function isAbnormal(metric, v) {
@@ -2071,7 +2084,14 @@ function closeDetail() {
 
 function bindDetailUI() {
   $('dBack').onclick = closeDetail;
-  $('dToday').onclick = () => { if (STATE.date) { loadDetail(); toast(`已回到 ${STATE.date}`); } };
+  $('dToday').onclick = () => {
+    const target = STATE.defaultDate || STATE.date;
+    if (target) {
+      goToDate(target, { from: 'detail-today' });
+      loadDetail();
+      toast(`已回到 ${esc(target)}`);
+    }
+  };
 
   $('dGrain').onclick = (e) => {
     const b = e.target.closest('button[data-g]');

@@ -120,6 +120,10 @@ func (a *API) Handle(w http.ResponseWriter, r *http.Request) bool {
 		writeJSON(w, 200, map[string]any{"ok": true, "running": running, "result": nil, "offline": false})
 
 	case path == "/api/sync":
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "err": "请使用 POST 调用同步接口"})
+			return true
+		}
 		days := qInt(q, "days", 30)
 		if v := qStr(q, "days"); v == "all" {
 			days = 0

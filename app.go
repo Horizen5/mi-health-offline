@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -172,8 +173,11 @@ func (a *App) startup(ctx context.Context) {
 	}
 
 	// 清掉历史遗留的 1970 脏数据（时间戳单位错误那批），再用本地 synced_data 补回正确值。
-	// 清理本身很快（只动 exe 同级那份几百 KB ~ 几 MB 的小库），补数据放到后台。
-	a.repairLegacyDates()
+	// 等 ensureHistory() 结束后再串行执行，避免启动期双事务争抢 SQLite 写锁。
+	go func() {
+		a.waitHistory()
+		a.repairLegacyDates()
+	}()
 
 	sess, cfg, err := mifit.LoadConfig()
 	if err != nil {
@@ -309,6 +313,10 @@ func (a *App) autoIncrementalSync(reason string) {
 	a.log("info", "%s通过，开始后台增量同步一次…", reason)
 	res, err := a.SyncHealthData(0)
 	if err != nil {
+		if errors.Is(err, errSyncRunning) {
+			a.log("info", "已有同步任务在运行，跳过本次%s自动同步", reason)
+			return
+		}
 		a.log("warn", "%s自动同步失败：%v", reason, err)
 		return
 	}
@@ -790,9 +798,15 @@ func (a *App) CheckLoginStatus() (LoginState, error) {
 
 	switch status {
 	case mifit.QRConfirmed:
-		if err := a.finishLogin(qr); err != nil {
+		inProg, err := a.finishLogin(qr)
+		if err != nil {
 			out.Status = "failed"
 			out.Message = err.Error()
+			return out, nil
+		}
+		if inProg {
+			out.Status = "exchanging"
+			out.Message = "手机端已确认，正在换取登录态…"
 			return out, nil
 		}
 		out = a.statusOfSession()
@@ -812,9 +826,18 @@ func (a *App) CheckLoginStatus() (LoginState, error) {
 func (a *App) statusOfSession() LoginState {
 	a.mu.Lock()
 	sess := a.sess
+	expired := a.expired
 	a.mu.Unlock()
 	if sess == nil {
 		return LoginState{Status: "none", Message: "未登录"}
+	}
+	if expired {
+		return LoginState{
+			Status:   "expired",
+			Message:  "账号登录已过期，请重新扫码",
+			UserID:   sess.UserID,
+			LoggedIn: false,
+		}
 	}
 	return LoginState{
 		Status:   "logged_in",
@@ -825,15 +848,12 @@ func (a *App) statusOfSession() LoginState {
 }
 
 // finishLogin 用扫码得到的 passToken 换取 serviceToken 并保存配置。
-//
-// 这里必须一次把三处状态源一起翻正：a.sess（内存会话）、mifit 客户端持有的
-// 凭据、以及 sync_config.json（expired / last_error）。任何一处留在旧值，
-// 界面就会出现「日志说登录成功、胶囊还是橙色」这种自相矛盾的画面。
-func (a *App) finishLogin(qr *mifit.QRLoginSession) error {
+// 返回 (inProgress, err)：若已有并发换票在执行则返回 (true, nil)，避免误判为成功。
+func (a *App) finishLogin(qr *mifit.QRLoginSession) (bool, error) {
 	a.mu.Lock()
 	if a.exchanging {
 		a.mu.Unlock()
-		return nil
+		return true, nil
 	}
 	a.exchanging = true
 	a.mu.Unlock()
@@ -845,7 +865,7 @@ func (a *App) finishLogin(qr *mifit.QRLoginSession) error {
 
 	uid, cuserID, token, ok := qr.Credentials()
 	if !ok {
-		return fmt.Errorf("扫码结果缺少必要凭据（userId/passToken 为空），无法换票")
+		return false, fmt.Errorf("扫码结果缺少必要凭据（userId/passToken 为空），无法换票")
 	}
 	a.log("info", "手机端已确认（账号 %s），正在换取云端登录态…", uid)
 
@@ -854,7 +874,7 @@ func (a *App) finishLogin(qr *mifit.QRLoginSession) error {
 		// 真实失败原因原样透出：错误文本里已经有失败阶段、HTTP 状态码、
 		// 小米返回的 code 与 desc。这里绝不再往上糊一句笼统的「登录已过期」。
 		a.log("error", "换取登录态失败：%v", err)
-		return err
+		return false, err
 	}
 
 	cfg, perr := a.commitLogin(sess)
@@ -899,7 +919,7 @@ func (a *App) finishLogin(qr *mifit.QRLoginSession) error {
 		}
 		a.log("ok", "云端校验通过，最近一天步数记录 %d 条", len(probe))
 	}()
-	return nil
+	return false, nil
 }
 
 // commitLogin 在同一个临界区里把登录态翻正：内存会话、过期标记、
@@ -943,12 +963,14 @@ func (a *App) postLoginSync(sess *mifit.Session) {
 	a.autoIncrementalSync("登录成功")
 }
 
+var errSyncRunning = errors.New("同步正在进行中")
+
 // SyncHealthData 拉取最近 days 天的健康数据（阻塞版，供 /api/sync 与自检使用）。
 func (a *App) SyncHealthData(days int) (mifit.SyncResult, error) {
-	// 全局互斥：同一时刻只跑一个同步任务，重复触发直接忽略，不排队也不报错。
+	// 全局互斥：同一时刻只跑一个同步任务，避免重复触发。
 	if !a.syncMu.TryLock() {
 		a.log("info", "同步正在进行中，已忽略这次重复触发")
-		return mifit.SyncResult{}, nil
+		return mifit.SyncResult{}, errSyncRunning
 	}
 	defer a.syncMu.Unlock()
 
@@ -1109,10 +1131,13 @@ func (a *App) runSync(sess *mifit.Session, days int) (mifit.SyncResult, error) {
 
 	a.mu.Lock()
 	a.lastSync = res.FinishedAt
+	stillLoggedIn := a.sess == sess && !a.expired
 	a.mu.Unlock()
 
-	if err := mifit.SaveConfig(sess, ""); err != nil {
-		a.log("warn", "同步后更新登录态失败：%v", err)
+	if stillLoggedIn {
+		if err := mifit.SaveConfig(sess, ""); err != nil {
+			a.log("warn", "同步后更新登录态失败：%v", err)
+		}
 	}
 
 	// 只有真的产出了数据文件才入库 + 刷新界面。0 个新文件说明这一轮什么也没拉到，
@@ -1128,7 +1153,7 @@ func (a *App) runSync(sess *mifit.Session, days int) (mifit.SyncResult, error) {
 		if err != nil {
 			a.log("warn", "导入看板数据库失败：%v", err)
 		} else {
-			newRecords := int64(imp.Daily + imp.Vital + imp.Sleep + imp.Workouts)
+			newRecords := int64(imp.Report + imp.Daily + imp.Vital + imp.Sleep + imp.Workouts)
 			a.log("ok", "已导入看板库：官方日汇总 %d / 切片兜底 %d / 采样 %d / 睡眠 %d / 运动 %d",
 				imp.Report, imp.Daily, imp.Vital, imp.Sleep, imp.Workouts)
 			a.mu.Lock()

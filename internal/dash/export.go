@@ -174,6 +174,12 @@ func MergeExternal(srcPath, targetPath string) (map[string]int64, int64, error) 
 // MoveToDir 把主库迁到新目录（dir\health.db），复制后校验行数，返回新路径。
 // 调用方负责先关掉只读连接，再在成功后重新打开。
 func MoveToDir(oldPath, dir string) (string, error) {
+	if _, err := os.Stat(oldPath); err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("当前尚无本地数据库可迁移，请先同步或导入数据")
+		}
+		return "", err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("创建目录失败: %w", err)
 	}
@@ -289,8 +295,18 @@ func ExportData(dbPath, from, to, format, outPath string) (ExportResult, error) 
 
 const csvBOM = "\xEF\xBB\xBF"
 
-// csvCell 按 RFC4180 转义；Excel 对中文 BOM + CRLF 最稳。
+// csvCell 按 RFC4180 转义，并防御 Excel 公式注入（以 =/+/-/@/\t/\r 开头的非纯数字文本）。
 func csvCell(s string) string {
+	if s != "" {
+		switch s[0] {
+		case '=', '+', '@', '\t', '\r':
+			s = "'" + s
+		case '-':
+			if _, err := strconv.ParseFloat(s, 64); err != nil {
+				s = "'" + s
+			}
+		}
+	}
 	if strings.ContainsAny(s, ",\"\r\n") {
 		return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 	}
@@ -332,14 +348,21 @@ func inum(v sql.NullInt64) string {
 	return strconv.FormatInt(v.Int64, 10)
 }
 
-func exportCSVZip(db *sql.DB, res ExportResult, outPath string) error {
-	f, err := os.Create(outPath)
+func exportCSVZip(db *sql.DB, res ExportResult, outPath string) (retErr error) {
+	tmpPath := outPath + ".tmp"
+	f, err := os.Create(tmpPath)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	zw := zip.NewWriter(f)
-	defer zw.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = zw.Close()
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
 
 	// 1) 日汇总
 	w, err := zw.Create("日汇总.csv")
@@ -349,10 +372,12 @@ func exportCSVZip(db *sql.DB, res ExportResult, outPath string) error {
 	if _, err := w.Write([]byte(csvBOM)); err != nil {
 		return err
 	}
-	_ = writeCSVRow(w, "日期", "步数", "距离_km", "总热量_kcal", "活动热量_kcal", "楼层",
+	if err := writeCSVRow(w, "日期", "步数", "距离_km", "总热量_kcal", "活动热量_kcal", "楼层",
 		"静息心率_bpm", "平均心率_bpm", "最高心率_bpm", "最低心率_bpm",
 		"睡眠总时长_min", "深睡_min", "浅睡_min", "REM_min", "清醒_min", "睡眠评分",
-		"血氧_%", "压力", "数据源设备")
+		"血氧_%", "压力", "数据源设备"); err != nil {
+		return err
+	}
 	rows, err := db.Query(`SELECT date, steps, distance_m, calories, active_calories, floors,
 		rest_hr, avg_hr, max_hr, min_hr, sleep_total_min, sleep_deep_min, sleep_light_min,
 		sleep_rem_min, sleep_awake_min, sleep_score, spo2_avg, stress_avg, source_sids
@@ -367,16 +392,24 @@ func exportCSVZip(db *sql.DB, res ExportResult, outPath string) error {
 		var sids sql.NullString
 		if err := rows.Scan(&date, &steps, &dist, &cal, &act, &fl, &restHR, &avgHR, &maxHR, &minHR,
 			&tot, &deep, &light, &rem, &awake, &score, &spo2, &stress, &sids); err != nil {
-			continue
+			rows.Close()
+			return err
 		}
 		km := ""
 		if dist.Valid {
 			km = strconv.FormatFloat(dist.Float64/1000, 'f', 2, 64)
 		}
-		_ = writeCSVRow(w, date, inum(steps), km, fnum(cal, 1), fnum(act, 1), fnum(fl, 0),
+		if err := writeCSVRow(w, date, inum(steps), km, fnum(cal, 1), fnum(act, 1), fnum(fl, 0),
 			inum(restHR), inum(avgHR), inum(maxHR), inum(minHR),
 			fnum(tot, 0), fnum(deep, 0), fnum(light, 0), fnum(rem, 0), fnum(awake, 0), inum(score),
-			fnum(spo2, 1), fnum(stress, 0), sids.String)
+			fnum(spo2, 1), fnum(stress, 0), sids.String); err != nil {
+			rows.Close()
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
 	}
 	rows.Close()
 
@@ -388,7 +421,9 @@ func exportCSVZip(db *sql.DB, res ExportResult, outPath string) error {
 	if _, err := w.Write([]byte(csvBOM)); err != nil {
 		return err
 	}
-	_ = writeCSVRow(w, "日期", "分期", "开始时间", "结束时间", "时长_min", "所属会话开始")
+	if err := writeCSVRow(w, "日期", "分期", "开始时间", "结束时间", "时长_min", "所属会话开始"); err != nil {
+		return err
+	}
 	srows, err := db.Query(`SELECT date, stage, start_ms, end_ms, duration_min, session_start_ms
 		FROM sleep_stages WHERE date BETWEEN ? AND ? ORDER BY date, start_ms`, res.From, res.To)
 	if err != nil {
@@ -399,10 +434,18 @@ func exportCSVZip(db *sql.DB, res ExportResult, outPath string) error {
 		var start, end, sess int64
 		var dur float64
 		if err := srows.Scan(&date, &stage, &start, &end, &dur, &sess); err != nil {
-			continue
+			srows.Close()
+			return err
 		}
-		_ = writeCSVRow(w, date, stageNameCN(stage), fmtTS(start), fmtTS(end),
-			strconv.FormatFloat(dur, 'f', 0, 64), fmtTS(sess))
+		if err := writeCSVRow(w, date, stageNameCN(stage), fmtTS(start), fmtTS(end),
+			strconv.FormatFloat(dur, 'f', 0, 64), fmtTS(sess)); err != nil {
+			srows.Close()
+			return err
+		}
+	}
+	if err := srows.Err(); err != nil {
+		srows.Close()
+		return err
 	}
 	srows.Close()
 
@@ -414,7 +457,9 @@ func exportCSVZip(db *sql.DB, res ExportResult, outPath string) error {
 	if _, err := w.Write([]byte(csvBOM)); err != nil {
 		return err
 	}
-	_ = writeCSVRow(w, "日期", "类型", "开始时间", "时长_min", "距离_km", "卡路里", "平均心率", "最高心率", "步数")
+	if err := writeCSVRow(w, "日期", "类型", "开始时间", "时长_min", "距离_km", "卡路里", "平均心率", "最高心率", "步数"); err != nil {
+		return err
+	}
 	wrows, err := db.Query(`SELECT date, sport_key, start_ms, duration_s, distance_m, calories, avg_hr, max_hr, steps
 		FROM workout_records WHERE date BETWEEN ? AND ? ORDER BY start_ms`, res.From, res.To)
 	if err != nil {
@@ -426,7 +471,8 @@ func exportCSVZip(db *sql.DB, res ExportResult, outPath string) error {
 		var dur, steps, avgHR, maxHR sql.NullInt64
 		var dist, cal sql.NullFloat64
 		if err := wrows.Scan(&date, &key, &start, &dur, &dist, &cal, &avgHR, &maxHR, &steps); err != nil {
-			continue
+			wrows.Close()
+			return err
 		}
 		durMin := ""
 		if dur.Valid {
@@ -436,7 +482,14 @@ func exportCSVZip(db *sql.DB, res ExportResult, outPath string) error {
 		if dist.Valid {
 			km = strconv.FormatFloat(dist.Float64/1000, 'f', 2, 64)
 		}
-		_ = writeCSVRow(w, date, key, fmtTS(start), durMin, km, fnum(cal, 1), inum(avgHR), inum(maxHR), inum(steps))
+		if err := writeCSVRow(w, date, key, fmtTS(start), durMin, km, fnum(cal, 1), inum(avgHR), inum(maxHR), inum(steps)); err != nil {
+			wrows.Close()
+			return err
+		}
+	}
+	if err := wrows.Err(); err != nil {
+		wrows.Close()
+		return err
 	}
 	wrows.Close()
 
@@ -448,25 +501,43 @@ func exportCSVZip(db *sql.DB, res ExportResult, outPath string) error {
 	if _, err := w.Write([]byte(csvBOM)); err != nil {
 		return err
 	}
-	_ = writeCSVRow(w, "日期", "时间", "指标", "数值", "设备")
+	if err := writeCSVRow(w, "日期", "时间", "指标", "数值", "设备"); err != nil {
+		return err
+	}
 	vrows, err := db.Query(`SELECT date, ts_ms, metric_type, value, sid
 		FROM vital_samples WHERE date BETWEEN ? AND ? ORDER BY ts_ms`, res.From, res.To)
 	if err != nil {
 		return err
 	}
-	defer vrows.Close()
 	for vrows.Next() {
 		var date, metric string
 		var ts int64
 		var v float64
 		var sid sql.NullString
 		if err := vrows.Scan(&date, &ts, &metric, &v, &sid); err != nil {
-			continue
+			vrows.Close()
+			return err
 		}
-		_ = writeCSVRow(w, date, fmtTS(ts), metricNameCN(metric),
-			strconv.FormatFloat(v, 'f', 1, 64), sid.String)
+		if err := writeCSVRow(w, date, fmtTS(ts), metricNameCN(metric),
+			strconv.FormatFloat(v, 'f', 1, 64), sid.String); err != nil {
+			vrows.Close()
+			return err
+		}
 	}
-	return nil
+	if err := vrows.Err(); err != nil {
+		vrows.Close()
+		return err
+	}
+	vrows.Close()
+
+	if err := zw.Close(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	closed = true
+	return os.Rename(tmpPath, outPath)
 }
 
 func stageNameCN(s string) string {

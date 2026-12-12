@@ -39,6 +39,9 @@ func runHeadlessSync(days int) {
 	if err != nil {
 		fail("load_config", err)
 	}
+	if cfg.Expired {
+		fail("load_config", fmt.Errorf("账号登录已过期，请先打开桌面端重新扫码"))
+	}
 	out["user_id"] = cfg.UserID
 
 	// 3) 计算窗口：增量取本地水位线，减 24 小时重叠缓冲
@@ -48,7 +51,7 @@ func runHeadlessSync(days int) {
 		opts.Incremental = true
 		if st, oerr := dash.Open(dbPath); oerr == nil {
 			if wm := st.Watermark(); wm > 0 {
-				opts.StartTS = wm - 24*3600*1000
+				opts.StartTS = (wm - 24*3600*1000) / 1000
 			}
 			st.Close()
 		}
@@ -70,6 +73,7 @@ func runHeadlessSync(days int) {
 	if !res.OK {
 		fail("run_sync", fmt.Errorf("%v", res.Errors))
 	}
+	_ = mifit.SaveConfig(sess, "")
 
 	// 5) 导入（含秒级时间戳清理与官方日汇总整行覆盖）
 	imp, err := dash.ImportSynced(mifit.DataDir(), dbPath)

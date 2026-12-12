@@ -1,12 +1,12 @@
 {
 	"fixed": {
-		"file_version": "0.2.5.0",
-		"product_version": "0.2.5.0"
+		"file_version": "0.2.6.0",
+		"product_version": "0.2.6.0"
 	},
 	"info": {
 		"0409": {
-			"ProductVersion": "0.2.5",
-			"FileVersion": "0.2.5",
+			"ProductVersion": "0.2.6",
+			"FileVersion": "0.2.6",
 			"CompanyName": "{{.Info.CompanyName}}",
 			"FileDescription": "MiHealth Offline",
 			"LegalCopyright": "{{.Info.Copyright}}",

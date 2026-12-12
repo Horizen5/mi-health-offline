@@ -5,20 +5,20 @@
 ![最新版本](https://img.shields.io/github/v/release/Horizen5/mi-health-offline?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=1d76db)
 ![下载量](https://img.shields.io/github/downloads/Horizen5/mi-health-offline/total?label=%E4%B8%8B%E8%BD%BD%E9%87%8F&color=4c1)
 ![License](https://img.shields.io/github/license/Horizen5/mi-health-offline?label=License&color=2ea44f)
-![Go](https://img.shields.io/badge/Go-1.23%2B-00ADD8?logo=go&logoColor=white)
+![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)
 
 ## 📥 下载与快速开始
 
-⬇ **[MiHealthOffline_v0.2.5.exe](https://github.com/Horizen5/mi-health-offline/releases/download/v0.2.5/MiHealthOffline_v0.2.5.exe)** · 20.79 MB · 免安装，支持 Windows 10 / 11
+⬇ **[MiHealthOffline_v0.2.6.exe](https://github.com/Horizen5/mi-health-offline/releases/download/v0.2.6/MiHealthOffline_v0.2.6.exe)** · 免安装，支持 Windows 10 / 11
 
 下载后双击即可运行，不需要安装，不需要管理员权限，也不写注册表。
 首次启动打开的是空看板，扫码登录一次后由应用把云端记录拉到本机，之后断网也能翻历史。
-全部版本见 [Releases](https://github.com/Horizen5/mi-health-offline/releases)。
+全部版本见 [Releases](https://github.com/Horizen5/mi-health-offline/releases)，详细变更见 [CHANGELOG.md](CHANGELOG.md)。
 
-> **v0.2.5 更新摘要：** 英文品牌名重构，界面图标全部改为原创图形；
-> 修复扫码登录后状态不刷新（状态点卡在过期、弹窗不关）与「刷新二维码」时弹窗上下跳动两处问题；
-> 支持本地百万级数据秒开、卡片下钻分析、自定义数据目录迁盘、整库备份合并及多格式导出。
+> **v0.2.6 更新摘要：** 修复睡眠/详情下钻并发重载时的 `RWMutex` 死锁与关闭数据库后的空指针 Panic；
+> 修复过期重登扫码换票竞态、登录会话并发读写竞争及退出登录回写覆盖问题；
+> 升级本地凭据为 Windows DPAPI 加密（兼容旧版配置平滑迁移），补充导出错误校验、CSV 公式注入与前端 DOM XSS 防护。
 
 ## ✨ 核心亮点
 
@@ -100,13 +100,13 @@ MiHealth Offline 是个人开源的第三方离线数据可视化与归档工具
 
 想换盘就在设置里改数据库目录，迁移会自动校验完整性；认这个目录的其它工具也能直接读 `health.db`。
 
-从源码编译（需要 Go 1.23+、Wails CLI 2.10.1、WebView2 运行时）：
+从源码编译（需要 Go 1.26+、Wails CLI 2.10.1、WebView2 运行时）：
 
 ```
 wails build -clean -ldflags="-s -w"
 ```
 
-产物在 `build/bin/MiHealthOffline_v0.2.5.exe`，单文件约 20 MB，已包含图标、字体与 SQLite 驱动，
+产物在 `build/bin/MiHealthOffline_v0.2.6.exe`，单文件约 20 MB，已包含图标、字体与 SQLite 驱动，
 `CGO_ENABLED=0`，不依赖任何本地 C 库。
 
 界面图标由 `scripts/gen_icons.py` 用几何图元生成（需要 Pillow），截图脚本是 `scripts/shoot.mjs`。

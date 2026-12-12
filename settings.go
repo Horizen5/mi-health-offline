@@ -34,6 +34,7 @@ type SettingsInfo struct {
 	Version    string `json:"version"`
 	MigratedAt string `json:"migrated_at"`
 	Desktop    string `json:"desktop"`
+	Moved      bool   `json:"moved,omitempty"`
 }
 
 func (a *App) settingsInfo() SettingsInfo {
@@ -110,6 +111,8 @@ func (a *App) ChangeDBDir() (SettingsInfo, error) {
 	if !strings.EqualFold(filepath.Clean(old), filepath.Clean(newPath)) {
 		if st, e := os.Stat(old); e == nil && st.Size() > 0 {
 			if err := os.Remove(old); err == nil {
+				_ = os.Remove(old + "-wal")
+				_ = os.Remove(old + "-shm")
 				a.log("ok", "已删除原位置的旧库（%.1f MB）", float64(st.Size())/1024/1024)
 			} else {
 				a.log("warn", "原位置旧库删除失败（不影响使用）：%v", err)
@@ -117,7 +120,9 @@ func (a *App) ChangeDBDir() (SettingsInfo, error) {
 		}
 	}
 	a.emitDataUpdated("db-moved")
-	return a.settingsInfo(), nil
+	info := a.settingsInfo()
+	info.Moved = true
+	return info, nil
 }
 
 // ExportBackup 冷备份到用户选的位置。

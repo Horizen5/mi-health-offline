@@ -113,7 +113,7 @@ func StartQRLogin(region string) (*QRLoginSession, error) {
 			lastErr = fmt.Errorf("请求登录服务失败: %w", err)
 			continue
 		}
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
 
 		p, perr := parseLoginPayload(body)
@@ -153,7 +153,7 @@ func StartQRLogin(region string) (*QRLoginSession, error) {
 	if err != nil {
 		return nil, fmt.Errorf("下载二维码图片失败: %w", err)
 	}
-	png, _ := io.ReadAll(pngResp.Body)
+	png, _ := io.ReadAll(io.LimitReader(pngResp.Body, 4<<20))
 	pngResp.Body.Close()
 	if len(png) == 0 {
 		return nil, errors.New("二维码图片为空")
@@ -212,7 +212,7 @@ func (q *QRLoginSession) pollLoop(ctx context.Context, timeout int) {
 			time.Sleep(1200 * time.Millisecond)
 			continue
 		}
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
 
 		payload, perr := parseLoginPayload(body)
@@ -379,7 +379,7 @@ func ExchangeCredentials(userID, cUserID, passToken, region string) (*Session, e
 		return nil, authStage("serviceLogin", ErrAuthRequired,
 			"换票失败[1/2 serviceLogin]：请求未发出（%v）", err)
 	}
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	mergeSetCookies(jar, resp)
 	resp.Body.Close()
 
@@ -496,7 +496,8 @@ func mergeSetCookies(jar map[string]string, resp *http.Response) {
 
 // Refresh 用本地保存的 passToken 静默续期登录态（更新 ssecurity 与 serviceToken cookie）。
 func (s *Session) Refresh() error {
-	fresh, err := ExchangeCredentials(s.UserID, s.CUserID, s.PassToken, s.Region)
+	userID, cuserID, passToken, _, _, region := s.snapshot()
+	fresh, err := ExchangeCredentials(userID, cuserID, passToken, region)
 	if err != nil {
 		return err
 	}

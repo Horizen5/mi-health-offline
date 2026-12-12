@@ -243,10 +243,13 @@
           $('lgQRph').textContent = '二维码已过期';
         } else if (s.status === 'failed') {
           stopPoll();
+          qrAt = 0;
           // 换票失败的真实原因（哪个阶段、HTTP 状态码、服务端 code/desc）
           // 原样打在状态行与日志里，不再糊成一句「登录已过期」
           setState(s.message || '扫码登录失败，请重试', 'err');
           logLine('扫码登录失败：' + (s.message || '未知原因'));
+        } else if (s.status === 'exchanging') {
+          setState(s.message || '正在换取登录态…', 'ok');
         } else if (s.message && !s.logged_in) {
           // 扫码进行中的普通提示不占版面，交给状态胶囊表达
           logLine(s.message);
@@ -476,7 +479,7 @@
     }
     const dash = window.__dash;
     if (dash && (dash.refreshAll || dash.reload)) scheduleDashRefresh();
-    justSynced = true;
+    if (s && !s.err) justSynced = true;
     renderBar();
   }
 
@@ -644,6 +647,9 @@
         if (!s) return;
         syncing = false;
         syncPct = 100;
+        if (s.ok === false && s.stage) {
+          logLine('后台同步结束：' + s.stage);
+        }
         stopSyncPoll();
         renderBar();
         refreshStatus();
@@ -812,7 +818,7 @@
 
   /* ------------------------------------------------------------ 设置中心 */
 
-  const SET_VERSION = '0.2.5';
+  const SET_VERSION = '0.2.6';
 
   function setMsg(text, kind) {
     const el = $('setMsg');
@@ -924,7 +930,10 @@
     if (id === 'setChangeDir') {
       setMsg('选择新目录后会把 health.db 整库复制过去并校验行数…');
       const res = await withBusy(e.currentTarget, '迁移中…', (app) => app.ChangeDBDir());
-      if (!res) return;
+      if (!res || !res.moved) {
+        setMsg('已取消或目录未变化，保留当前库位置');
+        return;
+      }
       await refreshSettings();
       setMsg(`数据库已迁到 ${res.db_path}，共 ${res.dates || 0} 天`, 'ok');
       if (window.__dash) window.__dash.refreshAll();

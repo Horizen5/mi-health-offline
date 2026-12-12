@@ -43,9 +43,12 @@ func i64OrNil(v sql.NullInt64) any {
 // 全表计数在这里才真正去算（前端渲染完成后异步请求），并缓存给后续调用。
 func (s *Store) Health() map[string]any {
 	m := s.getMeta()
+	if m == nil {
+		return map[string]any{"ok": false, "err": "数据库已关闭"}
+	}
 	counts, rows := s.EnsureCounts()
-	if m.Rows < rows {
-		m.Rows = rows
+	if counts == nil {
+		counts = map[string]int64{}
 	}
 	dates := make([]string, 0, len(m.Dates))
 	for i := len(m.Dates) - 1; i >= 0; i-- { // 新 -> 旧
@@ -81,6 +84,9 @@ func (s *Store) Overview(date string) map[string]any {
 	sleepLast := s.SleepNight(d)
 	db, release := s.lease()
 	defer release()
+	if db == nil {
+		return map[string]any{"ok": false, "err": "数据库已关闭"}
+	}
 
 	var (
 		steps, restHR, avgHR, maxHR, minHR    sql.NullInt64
@@ -190,6 +196,10 @@ func (s *Store) SleepNight(d string) map[string]any {
 	if db == nil {
 		return nil
 	}
+	return sleepNightWithDB(db, d)
+}
+
+func sleepNightWithDB(db *sql.DB, d string) map[string]any {
 	var (
 		minStart, maxEnd, deep, light, rem, awake sql.NullFloat64
 		n                                         int64
@@ -289,6 +299,9 @@ func (s *Store) SeriesSteps(date string, days int) map[string]any {
 	}
 	db, release := s.lease()
 	defer release()
+	if db == nil {
+		return map[string]any{"ok": false, "err": "数据库已关闭"}
+	}
 	rows, err := db.Query(`SELECT date, steps, COALESCE(calories,0), COALESCE(active_calories,0),
 		COALESCE(distance_m,0), COALESCE(floors,0) FROM daily_summary
 		WHERE date <= ? ORDER BY date DESC LIMIT ?`, d, days)
@@ -367,6 +380,9 @@ func (s *Store) SeriesVital(date, metric string, hours float64) map[string]any {
 	sumN := int64(0)
 	db, release := s.lease()
 	defer release()
+	if db == nil {
+		return map[string]any{"ok": false, "err": "数据库已关闭"}
+	}
 	if rows, err := db.Query(q, b, b, metric, start, end); err == nil {
 		for rows.Next() {
 			var bt int64
@@ -407,6 +423,9 @@ func (s *Store) SeriesSleep(date string, n int) map[string]any {
 	dates := []string{}
 	db, release := s.lease()
 	defer release()
+	if db == nil {
+		return map[string]any{"ok": false, "err": "数据库已关闭"}
+	}
 	if rows, err := db.Query(`SELECT DISTINCT date FROM sleep_stages
 		WHERE date >= ? AND date <= ? ORDER BY date DESC LIMIT ?`, minValidDate, d, n); err == nil {
 		for rows.Next() {
@@ -422,7 +441,7 @@ func (s *Store) SeriesSleep(date string, n int) map[string]any {
 	}
 	items := []any{}
 	for _, x := range dates {
-		if night := s.SleepNight(x); night != nil {
+		if night := sleepNightWithDB(db, x); night != nil {
 			items = append(items, night)
 		}
 	}
@@ -436,6 +455,9 @@ func (s *Store) DailyGoals(date string) map[string]any {
 	var cal, dist, floors sql.NullFloat64
 	db, release := s.lease()
 	defer release()
+	if db == nil {
+		return map[string]any{"ok": false, "err": "数据库已关闭"}
+	}
 	_ = db.QueryRow(`SELECT steps, COALESCE(calories,0), COALESCE(distance_m,0),
 		COALESCE(floors,0) FROM daily_summary WHERE date=?`, d).
 		Scan(&steps, &cal, &dist, &floors)
@@ -481,6 +503,9 @@ func (s *Store) SportRecords(date string, days int, sportType string) map[string
 	items := []map[string]any{}
 	db, release := s.lease()
 	defer release()
+	if db == nil {
+		return map[string]any{"ok": false, "err": "数据库已关闭"}
+	}
 	if rows, err := db.Query(q, args...); err == nil {
 		for rows.Next() {
 			var key string
@@ -548,6 +573,9 @@ func (s *Store) SportTypes() map[string]any {
 	types := []map[string]any{}
 	db, release := s.lease()
 	defer release()
+	if db == nil {
+		return map[string]any{"ok": false, "err": "数据库已关闭"}
+	}
 	if rows, err := db.Query(`SELECT sport_key, COUNT(*) n FROM workout_records
 		GROUP BY 1 ORDER BY n DESC`); err == nil {
 		for rows.Next() {
@@ -566,6 +594,9 @@ func (s *Store) SportTypes() map[string]any {
 func (s *Store) CalendarDates() map[string]any {
 	idx := s.getCal()
 	m := s.getMeta()
+	if idx == nil || m == nil {
+		return map[string]any{"ok": false, "err": "数据库已关闭"}
+	}
 	var minDate, maxDate any
 	if idx.MinDate != "" {
 		minDate = idx.MinDate
